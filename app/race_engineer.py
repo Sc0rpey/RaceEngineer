@@ -41,8 +41,9 @@ DEFAULT_CFG = {
     "web_overlay_port": 8070,
     "overlay_opacity": 0.9,
     "overlay_pos": [40, 40],
-    "hotkeys": {"status": "F9", "setup": "F10", "coach": "F8", "mute": "F11", "summary": "F7", "rating": "F6", "voice": "F5", "practice": "F4", "spotter": "F3", "chatter": "F2", "vol_up": "NUMPAD+", "vol_down": "NUMPAD-"},
-    "wheel_buttons": {"status": [], "setup": [], "coach": [], "mute": [], "summary": [], "rating": [], "voice": [], "practice": [], "spotter": [], "chatter": [], "vol_up": [], "vol_down": []},
+    "hotkeys": {"status": "F9", "setup": "F10", "coach": "F8", "mute": "F11", "summary": "F7", "rating": "F6", "voice": "F5", "practice": "F4", "spotter": "F3", "chatter": "F2", "vol_up": "NUMPAD+", "vol_down": "NUMPAD-",
+                "overlay_reset": "HOME", "overlay_view": "END"},
+    "wheel_buttons": {"status": [], "setup": [], "coach": [], "mute": [], "summary": [], "rating": [], "voice": [], "practice": [], "spotter": [], "chatter": [], "vol_up": [], "vol_down": [], "overlay_reset": [], "overlay_view": []},
 }
 
 

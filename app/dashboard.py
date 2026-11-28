@@ -92,6 +92,7 @@ class Dashboard:
         btns = tk.Frame(side, bg=SIDE)
         btns.pack(fill="x", padx=12)
         self.b_overlay = self._button(btns, "Overlay: ON", self._toggle_overlay)
+        self.b_ovreset = self._button(btns, "\u21ba  Reset overlay (Home key)", lambda: self.e.command("overlay_reset"))
         self.b_voice = self._button(btns, "Voice", lambda: self.e.command("voice"))
         self.b_coach = self._button(btns, "Coaching: ON", lambda: self.e.command("coach"))
         self.b_spot = self._button(btns, "Spotter: ON", lambda: self.e.command("spotter"))

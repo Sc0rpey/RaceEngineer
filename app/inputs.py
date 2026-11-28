@@ -9,7 +9,7 @@ import time
 
 VK = {f"F{i}": 0x6F + i for i in range(1, 13)}
 VK.update({"NUMPAD0": 0x60, "NUMPAD1": 0x61, "NUMPAD2": 0x62, "NUMPAD3": 0x63,
-           "NUMPAD4": 0x64, "NUMPAD5": 0x65, "INSERT": 0x2D, "NUMPAD+": 0x6B, "NUMPAD-": 0x6D, "PAGEDOWN": 0x22, "HOME": 0x24, "PAGEUP": 0x21})
+           "NUMPAD4": 0x64, "NUMPAD5": 0x65, "INSERT": 0x2D, "NUMPAD+": 0x6B, "NUMPAD-": 0x6D, "PAGEDOWN": 0x22, "HOME": 0x24, "END": 0x23, "PAGEUP": 0x21})
 
 
 class JOYINFOEX(C.Structure):

@@ -839,6 +839,11 @@ class Engineer:
                 return
             nxt = corners[0] if self.focus is None else next((c for c in corners if c > self.focus), None)
             self.set_focus(nxt)
+        elif cmd == "overlay_reset":
+            self.ui["overlay_cmd"] = "reset"
+            self.ui["msg"] = "Overlay back to live telemetry."
+        elif cmd == "overlay_view":
+            self.ui["overlay_cmd"] = "cycle"
         elif cmd in ("vol_up", "vol_down"):
             cur = int(self.cfg.get("voice_volume", 100))
             new = self.voice.set_volume(cur + (10 if cmd == "vol_up" else -10))

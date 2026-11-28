@@ -58,6 +58,8 @@ HOTKEYS (work while you're in the game)
   F5  = change engineer voice
   F2  = radio level: Full / Normal / Essentials
   Numpad + / -  = engineer volume up / down (10% steps)
+  Home = overlay back to live telemetry + back on screen
+  End  = switch overlay view: live telemetry > setup > race rating
   F3  = spotter on / off
   F4  = practice mode: next corner (Off > Turn 1 > Turn 2 ... > Off)
   F11 = mute / unmute

@@ -55,7 +55,7 @@ class Overlay:
             r.attributes("-alpha", float(cfg.get("overlay_opacity", 0.92)))
         except tk.TclError:
             pass
-        x, y = cfg.get("overlay_pos", [40, 40])
+        x, y = self._on_screen(*cfg.get("overlay_pos", [40, 40]))
         r.geometry(f"{self.W}x{self.H + 96}+{x}+{y}")
 
         # --- accent strip + title bar ---
@@ -146,8 +146,36 @@ class Overlay:
     def _drag_start(self, ev):
         self._dx, self._dy = ev.x_root - self.root.winfo_x(), ev.y_root - self.root.winfo_y()
 
+    def _on_screen(self, x, y):
+        """Keep the whole title bar reachable, whatever monitor setup."""
+        try:
+            sw, sh = self.root.winfo_vrootwidth(), self.root.winfo_vrootheight()
+            sx, sy = self.root.winfo_vrootx(), self.root.winfo_vrooty()
+        except Exception:
+            return x, y
+        if not sw or not sh:
+            return x, y
+        x = max(sx - self.W + 120, min(int(x), sx + sw - 120))
+        y = max(sy, min(int(y), sy + sh - 60))
+        return x, y
+
+    def reset_position(self):
+        self.root.geometry("+40+40")
+        self.cfg["overlay_pos"] = [40, 40]
+        if not self.visible:
+            self.toggle_visible()
+
+    def set_view(self, view):
+        if view == "trace":
+            if self.view != "trace":
+                self._toggle(self.view)
+        elif self.view != view:
+            if self.view != "trace":
+                self._toggle(self.view)
+            self._toggle(view)
+
     def _drag(self, ev):
-        x, y = ev.x_root - self._dx, ev.y_root - self._dy
+        x, y = self._on_screen(ev.x_root - self._dx, ev.y_root - self._dy)
         self.root.geometry(f"+{x}+{y}")
         self.cfg["overlay_pos"] = [x, y]
 
@@ -193,6 +221,13 @@ class Overlay:
 
     def _draw(self):
         e, c, ui = self.e, self.c, self.e.ui
+        cmd = ui.pop("overlay_cmd", None)       # from hotkeys (they run in another thread)
+        if cmd == "reset":
+            self.set_view("trace")
+            self.reset_position()
+        elif cmd == "cycle":
+            order = ["trace", "setup", "rating"]
+            self.set_view(order[(order.index(self.view) + 1) % 3] if self.view in order else "trace")
         tw, h = self.TRACE_W, self.H
         span = tw - 44
         trk = ui.get("track", "")
