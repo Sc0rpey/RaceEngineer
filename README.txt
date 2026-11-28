@@ -19,6 +19,10 @@ START (that's all)
 The app opens on your second screen, the radio talks in your headset.
 If something doesn't start, the details are in app\data\log.txt.
 
+VOLUME
+In the app (left side): separate sliders for the engineer and the spotter,
+0-150%. While driving: numpad + and - change the engineer's volume.
+
 UPDATES
 Every time you open Race Engineer it checks for a newer version and installs
 it automatically (a few seconds). Your laps, sessions, settings, recorded
@@ -53,6 +57,7 @@ HOTKEYS (work while you're in the game)
   F6  = repeat your last race rating
   F5  = change engineer voice
   F2  = radio level: Full / Normal / Essentials
+  Numpad + / -  = engineer volume up / down (10% steps)
   F3  = spotter on / off
   F4  = practice mode: next corner (Off > Turn 1 > Turn 2 ... > Off)
   F11 = mute / unmute

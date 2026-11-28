@@ -839,6 +839,11 @@ class Engineer:
                 return
             nxt = corners[0] if self.focus is None else next((c for c in corners if c > self.focus), None)
             self.set_focus(nxt)
+        elif cmd in ("vol_up", "vol_down"):
+            cur = int(self.cfg.get("voice_volume", 100))
+            new = self.voice.set_volume(cur + (10 if cmd == "vol_up" else -10))
+            self.ui["msg"] = f"Radio volume {new}%"
+            self.say(f"Volume {new} percent.", CRIT)
         elif cmd == "chatter":
             lv = self.CHATTER_LEVELS
             self.chatter = lv[(lv.index(self.chatter) + 1) % len(lv) if self.chatter in lv else 1]

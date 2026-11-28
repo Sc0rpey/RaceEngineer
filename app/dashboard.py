@@ -102,6 +102,21 @@ class Dashboard:
         self.l_rec.pack(fill="x", padx=16)
         self.rec_state = None      # None | "recording" | ("done", msg)
 
+        tk.Label(side, text="VOLUME", fg=DIM, bg=SIDE, font=(FONT, 8, "bold"),
+                 anchor="w").pack(fill="x", padx=16, pady=(14, 0))
+        self.vol_scales = {}
+        for key, label in (("voice_volume", "Engineer"), ("spotter_volume", "Spotter")):
+            row = tk.Frame(side, bg=SIDE)
+            row.pack(fill="x", padx=12)
+            tk.Label(row, text=label, fg=TXT, bg=SIDE, font=(FONT, 9), width=8, anchor="w").pack(side="left")
+            sc = tk.Scale(row, from_=0, to=150, orient="horizontal", showvalue=True, resolution=5,
+                          bg=SIDE, fg=TXT, troughcolor=CARD, highlightthickness=0, bd=0,
+                          activebackground=ACC, sliderrelief="flat", font=(FONT, 8), length=170,
+                          command=lambda val, k=key: self._set_volume(k, val))
+            sc.set(int(self.cfg.get(key, 100)))
+            sc.pack(side="left", fill="x", expand=True)
+            self.vol_scales[key] = sc
+
         tk.Label(side, text="STREAM / FULLSCREEN OVERLAY", fg=DIM, bg=SIDE, font=(FONT, 8, "bold"),
                  anchor="w").pack(fill="x", padx=16, pady=(14, 2))
         self.l_web = tk.Label(side, text="", fg=TXT, bg=SIDE, font=("Consolas", 9), anchor="w")
@@ -253,6 +268,9 @@ class Dashboard:
         self.b_web.config(text="\u2713  Copied - paste it into OBS")
         self.root.after(2500, lambda: self.b_web.config(text="\u29c9  Copy overlay link (for OBS)"))
 
+    def _set_volume(self, key, val):
+        self.e.voice.set_volume(int(float(val)), spotter=(key == "spotter_volume"))
+
     def _copy_steam(self):
         w = getattr(self.e, "web", None)
         if not w:
@@ -376,6 +394,13 @@ class Dashboard:
         self._toggle_style(self.b_coach, "Corner coaching", self.e.coaching)
         self._toggle_style(self.b_spot, "Spotter", self.e.spotter.enabled)
         self.b_chat.config(text=f"\u25d0  Radio level: {self.e.chatter}")
+        for key, sc in getattr(self, "vol_scales", {}).items():
+            want = int(self.cfg.get(key, 100))
+            try:
+                if int(float(sc.get())) != want:
+                    sc.set(want)
+            except Exception:
+                pass
         w = getattr(self.e, "web", None)
         self.l_web.config(text=w.url(clear=True) if w else "off (port busy?)")
         try:

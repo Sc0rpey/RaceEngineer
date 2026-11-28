@@ -172,6 +172,43 @@ class Voice:
                 + (" + AI effect" if p[4] == "robot" else "") for p in self.presets]
 
     # ---------------------------------------------------------------- built-in voices
+    # ---------------------------------------------------------------- volume
+    def set_volume(self, value, spotter=False):
+        value = int(max(0, min(150, value)))
+        if spotter:
+            self.cfg["spotter_volume"] = value
+        else:
+            self.cfg["voice_volume"] = value
+        return value
+
+    def _play(self, path, spotter=False):
+        import winsound
+        vol = int(self.cfg.get("spotter_volume" if spotter else "voice_volume", 100))
+        if vol <= 0:
+            return
+        if vol != 100:
+            try:
+                import array
+                import wave
+                with wave.open(path, "rb") as w:
+                    params = w.getparams()
+                    data = array.array("h", w.readframes(w.getnframes()))
+                g = vol / 100.0
+                data = array.array("h", (max(-32768, min(32767, int(s * g))) for s in data))
+                out = os.path.join(os.path.dirname(path), "_vol_" + os.path.basename(path))
+                with wave.open(out, "wb") as w:
+                    w.setparams(params)
+                    w.writeframes(data.tobytes())
+                winsound.PlaySound(out, winsound.SND_FILENAME)
+                try:
+                    os.remove(out)
+                except OSError:
+                    pass
+                return
+            except Exception:
+                pass
+        winsound.PlaySound(path, winsound.SND_FILENAME)
+
     # ---------------------------------------------------------------- speaking style
     def _load_style(self):
         if not self.cfg.get("speaking_style", True):
@@ -231,8 +268,7 @@ class Voice:
             os.makedirs(cdir, exist_ok=True)
             cached = os.path.join(cdir, f"{name}_{zlib.crc32(text.encode())}_{k:.2f}.wav".replace(" ", ""))
             if os.path.exists(cached):
-                import winsound
-                winsound.PlaySound(cached, winsound.SND_FILENAME)
+                self._play(cached, spotter=True)
                 return True
         path = self.piper.synth(model, text, ls * k, style=style)
         if not path:
@@ -242,15 +278,13 @@ class Voice:
                 my_voice.resample_file(path, k)
             voice_fx.apply(path, fx)
             os.replace(path, cached)
-            import winsound
-            winsound.PlaySound(cached, winsound.SND_FILENAME)
+            self._play(cached, spotter=True)
             return True
         try:
             if abs(k - 1.0) > 0.02:
                 my_voice.resample_file(path, k)
             voice_fx.apply(path, fx)
-            import winsound
-            winsound.PlaySound(path, winsound.SND_FILENAME)
+            self._play(path)
         finally:
             self.piper.cleanup(path)
         return True
@@ -306,6 +340,8 @@ class Voice:
             self._send("USE " + v)
             self.current_voice = v
         self._send(f"RATE {int(self.cfg.get('voice_rate', 0)) + rate}")
+        key = "spotter_volume" if text in SPOTTER_LINES else "voice_volume"
+        self._send(f"VOL {min(100, int(self.cfg.get(key, 100)))}")
         if fx == "none":
             self._send(clean)
             self._wait_done()
@@ -314,8 +350,7 @@ class Voice:
         self._wait_done()
         try:
             voice_fx.apply(self.tmp, fx)
-            import winsound
-            winsound.PlaySound(self.tmp, winsound.SND_FILENAME)
+            self._play(self.tmp, spotter=text in SPOTTER_LINES)
         except Exception as e:
             self.log(f"[voice] effect failed ({e})")
 

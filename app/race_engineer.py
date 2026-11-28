@@ -27,7 +27,8 @@ DEFAULT_CFG = {
     "spotter": True,                  # car left / car right / clear
     "chatter": "Normal",              # Full | Normal | Essentials  (spotter always on) - F2 cycles
     "voice_rate": 0,                  # extra speed: -10 (slow) .. 10 (fast)
-    "voice_volume": 100,
+    "voice_volume": 100,              # engineer volume 0-150 %  (numpad + / - while driving)
+    "spotter_volume": 100,            # spotter volume 0-150 %
     "coaching": True,
     "coach_min_loss": 0.08,           # seconds lost in a corner before the engineer comments
     "coach_gap_s": 7,                 # minimum seconds between two corner tips
@@ -40,8 +41,8 @@ DEFAULT_CFG = {
     "web_overlay_port": 8070,
     "overlay_opacity": 0.9,
     "overlay_pos": [40, 40],
-    "hotkeys": {"status": "F9", "setup": "F10", "coach": "F8", "mute": "F11", "summary": "F7", "rating": "F6", "voice": "F5", "practice": "F4", "spotter": "F3", "chatter": "F2"},
-    "wheel_buttons": {"status": [], "setup": [], "coach": [], "mute": [], "summary": [], "rating": [], "voice": [], "practice": [], "spotter": [], "chatter": []},
+    "hotkeys": {"status": "F9", "setup": "F10", "coach": "F8", "mute": "F11", "summary": "F7", "rating": "F6", "voice": "F5", "practice": "F4", "spotter": "F3", "chatter": "F2", "vol_up": "NUMPAD+", "vol_down": "NUMPAD-"},
+    "wheel_buttons": {"status": [], "setup": [], "coach": [], "mute": [], "summary": [], "rating": [], "voice": [], "practice": [], "spotter": [], "chatter": [], "vol_up": [], "vol_down": []},
 }
 
 
