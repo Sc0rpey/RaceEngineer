@@ -1,0 +1,833 @@
+"""
+The app window for your second screen.
+
+Left:  live status, overlay / voice / coaching buttons, practice mode, list of sessions.
+Right: the selected session - lap-by-lap graph, your progress on this track over
+       time, time lost per corner, race rating, tips, setup ideas and summary.
+"""
+import glob
+import json
+import os
+import statistics as stats
+import threading
+import time
+import tkinter as tk
+
+import my_voice
+
+BG = "#0a0e13"
+SIDE = "#0e1319"
+CARD = "#131a22"
+RAISED = "#1a222c"
+LINE = "#1f2832"
+TXT = "#e8edf2"
+DIM = "#7d8794"
+ACC = "#f5b301"
+GOOD = "#22c55e"
+GOOD_BG = "#10291b"
+BAD = "#ef4444"
+PB = "#a78bfa"
+FONT = "Segoe UI"
+FONTB = "Segoe UI Semibold"
+
+
+def fmt(sec):
+    if sec is None:
+        return "--"
+    m, s = divmod(sec, 60)
+    return f"{int(m)}:{s:06.3f}" if m >= 1 else f"{s:.3f}"
+
+
+def fmt_short(sec):
+    m, s = divmod(sec, 60)
+    return f"{int(m)}:{s:04.1f}" if m >= 1 else f"{s:.1f}"
+
+
+class Dashboard:
+    def __init__(self, engineer, cfg, on_close, data_dir):
+        self.e = engineer
+        self.cfg = cfg
+        self.on_close = on_close
+        self.dir = os.path.join(data_dir, "sessions")
+        self.overlay = None
+        self.cache = {}            # path -> (mtime, data)
+        self.files = []
+        self.selected = None
+        self.sel_mtime = None
+        self.corner_ids = None
+        self._redraw_job = None
+
+        r = self.root = tk.Tk()
+        r.title("Race Engineer")
+        r.configure(bg=BG)
+        try:
+            r.iconbitmap(os.path.join(os.path.dirname(os.path.abspath(__file__)), "icon.ico"))
+        except Exception:
+            pass
+        r.geometry(cfg.get("app_geometry", "1280x820"))
+        r.minsize(980, 640)
+        r.protocol("WM_DELETE_WINDOW", self._close)
+
+        # ---------------- sidebar ----------------
+        side = tk.Frame(r, bg=SIDE, width=280)
+        side.pack(side="left", fill="y")
+        side.pack_propagate(False)
+        tk.Frame(side, bg=ACC, height=3).pack(fill="x")
+        tk.Label(side, text="RACE ENGINEER", fg=ACC, bg=SIDE, font=(FONTB, 15),
+                 anchor="w").pack(fill="x", padx=16, pady=(14, 0))
+        tk.Label(side, text=f"for RaceRoom   \u00b7   v{getattr(engineer, 'version', '?')}", fg=DIM, bg=SIDE,
+                 font=(FONT, 9), anchor="w").pack(fill="x", padx=16)
+
+        live = tk.Frame(side, bg=CARD)
+        live.pack(fill="x", padx=12, pady=12)
+        self.l_status = tk.Label(live, text="", fg=GOOD, bg=CARD, font=(FONT, 9, "bold"), anchor="w")
+        self.l_status.pack(fill="x", padx=10, pady=(8, 0))
+        self.l_track = tk.Label(live, text="", fg=TXT, bg=CARD, font=(FONT, 10), anchor="w",
+                                justify="left", wraplength=240)
+        self.l_track.pack(fill="x", padx=10)
+        self.l_live = tk.Label(live, text="", fg=DIM, bg=CARD, font=("Consolas", 9), anchor="w",
+                               justify="left")
+        self.l_live.pack(fill="x", padx=10, pady=(4, 8))
+
+        btns = tk.Frame(side, bg=SIDE)
+        btns.pack(fill="x", padx=12)
+        self.b_overlay = self._button(btns, "Overlay: ON", self._toggle_overlay)
+        self.b_voice = self._button(btns, "Voice", lambda: self.e.command("voice"))
+        self.b_coach = self._button(btns, "Coaching: ON", lambda: self.e.command("coach"))
+        self.b_spot = self._button(btns, "Spotter: ON", lambda: self.e.command("spotter"))
+        self.b_chat = self._button(btns, "Radio: Normal", lambda: self.e.command("chatter"))
+        self.b_rec = self._button(btns, "Record my voice", self._record)
+        self.l_rec = tk.Label(side, text="", fg=ACC, bg=SIDE, font=(FONT, 9), anchor="w",
+                              justify="left", wraplength=250)
+        self.l_rec.pack(fill="x", padx=16)
+        self.rec_state = None      # None | "recording" | ("done", msg)
+
+        tk.Label(side, text="STREAM / FULLSCREEN OVERLAY", fg=DIM, bg=SIDE, font=(FONT, 8, "bold"),
+                 anchor="w").pack(fill="x", padx=16, pady=(14, 2))
+        self.l_web = tk.Label(side, text="", fg=TXT, bg=SIDE, font=("Consolas", 9), anchor="w")
+        self.l_web.pack(fill="x", padx=16)
+        self.b_web = self._button(side, "\u29c9  Copy overlay link (for OBS)", self._copy_web)
+        self.b_web.pack_configure(padx=12)
+        self.b_steam = self._button(side, "\u29c9  Copy Steam launch option", self._copy_steam)
+        self.b_steam.pack_configure(padx=12)
+
+        tk.Label(side, text="PRACTICE MODE", fg=DIM, bg=SIDE, font=(FONT, 8, "bold"),
+                 anchor="w").pack(fill="x", padx=16, pady=(14, 2))
+        tk.Label(side, text="Engineer coaches one corner only", fg=DIM, bg=SIDE,
+                 font=(FONT, 8), anchor="w").pack(fill="x", padx=16)
+        self.focus_var = tk.StringVar(value="Off")
+        self.focus_menu = tk.OptionMenu(side, self.focus_var, "Off")
+        self.focus_menu.configure(bg=CARD, fg=TXT, activebackground=LINE, activeforeground=TXT,
+                                  relief="flat", highlightthickness=0, font=(FONT, 9))
+        self.focus_menu.pack(fill="x", padx=12, pady=4)
+
+        tk.Label(side, text="SESSIONS", fg=DIM, bg=SIDE, font=(FONT, 8, "bold"),
+                 anchor="w").pack(fill="x", padx=16, pady=(14, 2))
+        lf = tk.Frame(side, bg=SIDE)
+        lf.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+        sb = tk.Scrollbar(lf)
+        sb.pack(side="right", fill="y")
+        self.listbox = tk.Listbox(lf, bg=CARD, fg=TXT, selectbackground=ACC, selectforeground="#000",
+                                  relief="flat", highlightthickness=0, font=("Consolas", 9),
+                                  activestyle="none", yscrollcommand=sb.set)
+        self.listbox.pack(side="left", fill="both", expand=True)
+        sb.config(command=self.listbox.yview)
+        self.listbox.bind("<<ListboxSelect>>", self._on_select)
+
+        # ---------------- main ----------------
+        main = tk.Frame(r, bg=BG)
+        main.pack(side="left", fill="both", expand=True, padx=16, pady=14)
+        self.h_title = tk.Label(main, text="No sessions yet", fg=TXT, bg=BG, font=(FONTB, 18), anchor="w")
+        self.h_title.pack(fill="x")
+        self.h_sub = tk.Label(main, text="Drive a few laps and they appear here.", fg=DIM, bg=BG,
+                              font=(FONT, 10), anchor="w")
+        self.h_sub.pack(fill="x")
+
+        tabbar = tk.Frame(main, bg=BG)
+        tabbar.pack(fill="x", pady=(8, 0))
+        self.tab_buttons = {}
+        for key, label in (("over", "Overview"), ("cmp", "Compare laps"), ("notes", "Setup notes")):
+            b = tk.Button(tabbar, text=label, command=lambda k=key: self._show_tab(k), relief="flat",
+                          bg=CARD, fg=TXT, activebackground=RAISED, activeforeground=TXT,
+                          font=(FONTB, 9), padx=16, pady=5, bd=0, cursor="hand2")
+            b.pack(side="left", padx=(0, 4))
+            self.tab_buttons[key] = b
+        self.tab_over = tk.Frame(main, bg=BG)
+        self.tab_over.pack(fill="both", expand=True)
+        self.main = main
+
+        tiles = tk.Frame(self.tab_over, bg=BG)
+        tiles.pack(fill="x", pady=(10, 8))
+        self.tiles = {}
+        for key, label in (("best", "BEST LAP"), ("avg", "AVERAGE CLEAN LAP"), ("cons", "CONSISTENCY"),
+                           ("laps", "LAPS"), ("rating", "RACE RATING")):
+            f = tk.Frame(tiles, bg=CARD)
+            f.pack(side="left", fill="x", expand=True, padx=(0, 8))
+            tk.Frame(f, bg={"best": PB, "rating": ACC}.get(key, LINE), height=2).pack(fill="x")
+            tk.Label(f, text=label, fg=DIM, bg=CARD, font=(FONT, 8, "bold"), anchor="w").pack(fill="x", padx=10, pady=(8, 0))
+            v = tk.Label(f, text="--", fg=TXT, bg=CARD, font=("Consolas", 16, "bold"), anchor="w")
+            v.pack(fill="x", padx=10, pady=(0, 8))
+            self.tiles[key] = v
+
+        row1 = tk.Frame(self.tab_over, bg=BG)
+        row1.pack(fill="both", expand=True)
+        self.c_laps = self._canvas(row1, side="left", expand=True)
+        self.c_prog = self._canvas(row1, side="left", width=360)
+
+        row2 = tk.Frame(self.tab_over, bg=BG)
+        row2.pack(fill="both", expand=True, pady=(8, 0))
+        self.c_corn = self._canvas(row2, side="left", expand=True)
+        self.c_rate = self._canvas(row2, side="left", width=300)
+        tf = tk.Frame(row2, bg=CARD)
+        tf.pack(side="left", fill="both", expand=True, padx=(8, 0))
+        self.text = tk.Text(tf, bg=CARD, fg=TXT, relief="flat", wrap="word", font=(FONT, 9),
+                            highlightthickness=0, padx=10, pady=8, width=40)
+        self.text.pack(fill="both", expand=True)
+        self.text.tag_configure("h", foreground=ACC, font=(FONT, 9, "bold"))
+        self.text.tag_configure("d", foreground=DIM)
+
+        for c in (self.c_laps, self.c_prog, self.c_corn, self.c_rate):
+            c.bind("<Configure>", lambda ev: self._schedule_redraw())
+        self._build_compare(main)
+        self._build_notes(main)
+        self.tab = "over"
+        self._show_tab("over")
+        self._tick()
+
+    # ------------------------------------------------------------------ widgets
+    def _button(self, parent, text, cmd):
+        b = tk.Button(parent, text=text, command=cmd, bg=CARD, fg=TXT, activebackground=RAISED,
+                      activeforeground=TXT, relief="flat", font=(FONT, 9), pady=6, bd=0,
+                      anchor="w", padx=12, cursor="hand2")
+        b.pack(fill="x", pady=2)
+        b._base = CARD
+        b.bind("<Enter>", lambda ev: b.config(bg=RAISED))
+        b.bind("<Leave>", lambda ev: b.config(bg=b._base))
+        return b
+
+    @staticmethod
+    def _toggle_style(b, text, on):
+        b._base = GOOD_BG if on else CARD
+        b.config(text=("\u25cf  " if on else "\u25cb  ") + text, bg=b._base, fg=GOOD if on else DIM)
+
+    def _canvas(self, parent, side, expand=False, width=None):
+        kw = {"bg": CARD, "highlightthickness": 0, "height": 220}
+        if width:
+            kw["width"] = width
+        c = tk.Canvas(parent, **kw)
+        c.pack(side=side, fill="both", expand=expand, padx=(0, 8) if side == "left" else 0)
+        return c
+
+    def attach_overlay(self, overlay):
+        self.overlay = overlay
+
+    def _record(self):
+        if self.rec_state == "recording":
+            return
+        self.rec_state = "recording"
+        self.rec_end = time.time() + my_voice.RECORD_SECONDS
+        path = os.path.join(os.path.dirname(self.dir), "my_voice_sample.wav")
+
+        def work():
+            try:
+                my_voice.record(path, my_voice.RECORD_SECONDS)
+                f0 = my_voice.pitch(path)
+                if not f0:
+                    self.rec_state = ("done", "Couldn't hear a voice. Check your microphone and try again.")
+                    return
+                rate = my_voice.speech_rate(path)
+                p = self.e.voice.set_my_voice(f0, rate)
+                self.e.say(p[5], 3)
+                self.rec_state = ("done", f"Got it! Your pitch is {f0:.0f} Hz. 'My Voice' is now your "
+                                          f"engineer (F5 switches voices).")
+            except Exception as ex:
+                self.rec_state = ("done", f"Recording failed: {ex}")
+        threading.Thread(target=work, daemon=True).start()
+
+    def _copy_web(self):
+        w = getattr(self.e, "web", None)
+        if not w:
+            return
+        self.root.clipboard_clear()
+        self.root.clipboard_append(w.url(clear=True))
+        self.b_web.config(text="\u2713  Copied - paste it into OBS")
+        self.root.after(2500, lambda: self.b_web.config(text="\u29c9  Copy overlay link (for OBS)"))
+
+    def _copy_steam(self):
+        w = getattr(self.e, "web", None)
+        if not w:
+            return
+        self.root.clipboard_clear()
+        self.root.clipboard_append(f"-webdev -webHudUrl={w.url()}?clear=1&ingame=1")
+        self.b_steam.config(text="\u2713  Copied - paste in Steam > Launch options")
+        self.root.after(3000, lambda: self.b_steam.config(text="\u29c9  Copy Steam launch option"))
+
+    def _toggle_overlay(self):
+        if not self.overlay:
+            return
+        self.overlay.toggle_visible()
+
+    def _close(self):
+        try:
+            self.cfg["app_geometry"] = self.root.geometry()
+        except Exception:
+            pass
+        self.on_close()
+        self.root.destroy()
+
+    # ------------------------------------------------------------------ data
+    def _load(self, path):
+        try:
+            mt = os.path.getmtime(path)
+        except OSError:
+            return None
+        c = self.cache.get(path)
+        if c and c[0] == mt:
+            return c[1]
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                d = json.load(f)
+        except Exception:
+            return c[1] if c else None
+        self.cache[path] = (mt, d)
+        return d
+
+    def _scan(self):
+        files = sorted(glob.glob(os.path.join(self.dir, "*.json")), reverse=True)
+        sig = []
+        for p in files[:3]:
+            try:
+                sig.append(os.path.getmtime(p))
+            except OSError:
+                pass
+        if files != self.files or sig != getattr(self, "_sig", None):
+            self._sig = sig
+            self.files = files
+            self.listbox.delete(0, "end")
+            for p in files:
+                d = self._load(p)
+                if not d:
+                    self.listbox.insert("end", os.path.basename(p))
+                    continue
+                valid = [l["time"] for l in d["laps"] if l["valid"]]
+                kind = "/".join(t[0] for t in d.get("types", [])) or "-"
+                self.listbox.insert("end", f"{d['date'][5:]} {kind:<3} {d['track'][:14]:<14} "
+                                           f"{fmt_short(min(valid)) if valid else '--':>7}")
+            if self.selected in files:
+                i = files.index(self.selected)
+            else:
+                i = 0
+                self.selected = files[0] if files else None
+            if files:
+                self.listbox.selection_set(i)
+            self._redraw()
+
+    def _on_select(self, ev=None):
+        sel = self.listbox.curselection()
+        if sel and sel[0] < len(self.files):
+            self.selected = self.files[sel[0]]
+            self._redraw()
+
+    # ------------------------------------------------------------------ loop
+    def _tick(self):
+        try:
+            self._live()
+            self._scan()
+            if self.selected:
+                try:
+                    mt = os.path.getmtime(self.selected)
+                except OSError:
+                    mt = None
+                if mt != self.sel_mtime:
+                    self._redraw()
+        except Exception as ex:
+            print("[app]", ex)
+        self.root.after(500 if self.rec_state == "recording" else 1500, self._tick)
+
+    def _live(self):
+        ui = self.e.ui
+        st = ui.get("status", "waiting")
+        self.l_status.config(text={"driving": "LIVE - ON TRACK", "garage": "IN GARAGE", "paused": "PAUSED"}
+                             .get(st, "WAITING FOR RACEROOM"), fg=GOOD if st == "driving" else DIM)
+        self.l_track.config(text=f"{ui.get('track', '')}\n{ui.get('car', '')}" if ui.get("track") else
+                            "Start RaceRoom and get in the car.")
+        lines = []
+        if st == "driving":
+            lines.append(f"Lap {ui.get('lap', '-')}" + (f"/{ui['laps_total']}" if (ui.get('laps_total') or 0) > 0 else ""))
+            if ui.get("fuel_laps") is not None:
+                lines.append(f"Fuel {ui['fuel_laps']:.1f} laps")
+            if ui.get("tyre") is not None:
+                lines.append(f"Tyres {ui['tyre'] * 100:.0f}%")
+        try:
+            lines.append(f"Voice: {self.e.voice.preset_name()} ({self.e.voice.status()})")
+        except Exception:
+            pass
+        if self.rec_state == "recording":
+            left = max(0, int(self.rec_end - time.time()))
+            self.l_rec.config(text=f"RECORDING ({left}s) - read out loud:\n\"{my_voice.READ_THIS}\""
+                              if left else "Analysing your voice...")
+        elif isinstance(self.rec_state, tuple):
+            self.l_rec.config(text=self.rec_state[1])
+        if ui.get("focus"):
+            lines.append(f"Practice: Turn {ui['focus']}")
+        self.l_live.config(text="\n".join(lines))
+        if self.overlay:
+            self._toggle_style(self.b_overlay, "In-game overlay", self.overlay.visible)
+        self._toggle_style(self.b_coach, "Corner coaching", self.e.coaching)
+        self._toggle_style(self.b_spot, "Spotter", self.e.spotter.enabled)
+        self.b_chat.config(text=f"\u25d0  Radio level: {self.e.chatter}")
+        w = getattr(self.e, "web", None)
+        self.l_web.config(text=w.url(clear=True) if w else "off (port busy?)")
+        try:
+            self.b_voice.config(text=f"\u266a  Voice: {self.e.voice.preset_name()}")
+        except Exception:
+            pass
+        # practice menu follows the corners of the current track
+        ids = [c["id"] for c in self.e.profile.corners] if self.e.profile else []
+        if ids != self.corner_ids:
+            self.corner_ids = ids
+            menu = self.focus_menu["menu"]
+            menu.delete(0, "end")
+            menu.add_command(label="Off", command=lambda: self._set_focus(None))
+            for cid in ids:
+                menu.add_command(label=f"Turn {cid}", command=lambda c=cid: self._set_focus(c))
+        self.focus_var.set(f"Turn {self.e.focus}" if self.e.focus else "Off")
+
+    def _set_focus(self, cid):
+        self.e.set_focus(cid)
+        self.focus_var.set(f"Turn {cid}" if cid else "Off")
+
+    # ------------------------------------------------------------------ drawing
+    def _schedule_redraw(self):
+        if self._redraw_job:
+            try:
+                self.root.after_cancel(self._redraw_job)
+            except Exception:
+                pass
+        self._redraw_job = self.root.after(120, self._redraw)
+
+    def _redraw(self):
+        self._redraw_job = None
+        d = self._load(self.selected) if self.selected else None
+        try:
+            self.sel_mtime = os.path.getmtime(self.selected) if self.selected else None
+        except OSError:
+            self.sel_mtime = None
+        if not d:
+            return
+        valid = [l["time"] for l in d["laps"] if l["valid"]]
+        live = "   LIVE" if d.get("live") and d.get("id") == (self.e.session or {}).get("id") else ""
+        self.h_title.config(text=f"{d['track']}  -  {d['layout']}{live}")
+        self.h_sub.config(text=f"{d['car']}   |   {d['date']}   |   {', '.join(d.get('types', [])) or 'Session'}")
+        self.tiles["best"].config(text=fmt(min(valid)) if valid else "--", fg=PB if valid else TXT)
+        clean = sorted(valid)[:max(1, int(len(valid) * 0.8))] if valid else []
+        self.tiles["avg"].config(text=fmt(stats.mean(clean)) if clean else "--")
+        self.tiles["cons"].config(text=f"+/-{stats.pstdev(clean):.2f}s" if len(clean) >= 3 else "--")
+        self.tiles["laps"].config(text=f"{len(valid)} / {len(d['laps'])}")
+        rt = d.get("rating")
+        self.tiles["rating"].config(text=f"{rt['overall']}/100" if rt else "--", fg=ACC if rt else TXT)
+        self._draw_laps(d)
+        self._draw_progress(d)
+        self._draw_corners(d)
+        self._draw_rating(d)
+        self._fill_text(d)
+        self._refresh_compare_choices(d)
+        if self.tab == "cmp":
+            self._draw_compare()
+        self._fill_notes(d)
+
+    def _frame(self, c, title):
+        c.delete("all")
+        w, h = max(c.winfo_width(), 200), max(c.winfo_height(), 150)
+        c.create_rectangle(0, 0, w, h, fill=CARD, width=0)
+        c.create_rectangle(12, 12, 15, 24, fill=ACC, width=0)
+        c.create_text(22, 11, text=title, anchor="nw", fill=DIM, font=(FONTB, 8))
+        return w, h
+
+    def _draw_laps(self, d):
+        c = self.c_laps
+        w, h = self._frame(c, "LAP TIMES  (higher = faster)")
+        laps = d["laps"]
+        if not laps:
+            return
+        times = [l["time"] for l in laps]
+        good = [l["time"] for l in laps if l["valid"]] or times
+        med = stats.median(good)
+        lo = min(good + ([d["best_before"]] if d.get("best_before") else []))
+        hi = max(t for t in times if t <= med * 1.06) if any(t <= med * 1.06 for t in times) else max(times)
+        pad = max(0.2, (hi - lo) * 0.12)
+        lo, hi = lo - pad, hi + pad
+        L, R, T, B = 64, w - 16, 34, h - 28
+        n = len(laps)
+        X = lambda i: L + (R - L) * (i / max(1, n - 1)) if n > 1 else (L + R) / 2
+        Y = lambda t: T + (B - T) * (min(t, hi) - lo) / max(1e-6, hi - lo)
+        for k in range(5):
+            tv = lo + (hi - lo) * k / 4
+            y = Y(tv)
+            c.create_line(L, y, R, y, fill=LINE)
+            c.create_text(L - 6, y, text=fmt_short(tv), anchor="e", fill=DIM, font=("Consolas", 8))
+        step = max(1, n // 15)
+        for i in range(0, n, step):
+            c.create_text(X(i), B + 12, text=str(laps[i]["n"]), fill=DIM, font=("Consolas", 8))
+        if d.get("best_before"):
+            y = Y(d["best_before"])
+            c.create_line(L, y, R, y, fill=PB, dash=(4, 4))
+            c.create_text(R - 4, y - 8, text=f"PB before {fmt_short(d['best_before'])}", anchor="e",
+                          fill=PB, font=(FONT, 8))
+        pts = [(X(i), Y(min(l["time"], hi))) for i, l in enumerate(laps) if l["valid"]]
+        if len(pts) >= 2:
+            flat = [v for p in pts for v in p]
+            c.create_polygon(*flat, pts[-1][0], B, pts[0][0], B, fill="#241d0a", outline="")
+            c.create_line(*flat, fill=ACC, width=2, capstyle="round", joinstyle="round")
+        best = min(good) if good else None
+        for i, l in enumerate(laps):
+            x, y = X(i), Y(l["time"])
+            if l["time"] > hi:
+                c.create_text(x, T - 2, text="^", fill=DIM, font=("Consolas", 9))
+                continue
+            if not l["valid"]:
+                c.create_oval(x - 4, y - 4, x + 4, y + 4, outline=DIM, width=1)
+            elif l["time"] == best:
+                c.create_oval(x - 6, y - 6, x + 6, y + 6, fill=PB, outline="")
+                c.create_text(x, y - 14, text=fmt_short(l["time"]), fill=PB, font=("Consolas", 8, "bold"))
+            else:
+                c.create_oval(x - 4, y - 4, x + 4, y + 4, fill=ACC, outline=CARD, width=2)
+        c.create_text(L, h - 2, text="lap", anchor="sw", fill=DIM, font=(FONT, 7))
+
+    def _draw_progress(self, d):
+        c = self.c_prog
+        w, h = self._frame(c, "YOUR PROGRESS HERE  (best lap per session)")
+        same = []
+        for p in sorted(self.files):
+            s = self._load(p)
+            if s and s.get("profile") == d.get("profile"):
+                v = [l["time"] for l in s["laps"] if l["valid"]]
+                if v:
+                    same.append((s["date"], min(v), p == self.selected))
+        if len(same) < 2:
+            c.create_text(w / 2, h / 2, text="Drive more sessions on this\ntrack + car to see your progress",
+                          fill=DIM, font=(FONT, 9), justify="center")
+            if same:
+                c.create_text(w / 2, h / 2 + 34, text=fmt(same[0][1]), fill=PB, font=("Consolas", 12, "bold"))
+            return
+        same = same[-12:]
+        vals = [b for _, b, _ in same]
+        lo, hi = min(vals), max(vals)
+        pad = max(0.15, (hi - lo) * 0.15)
+        lo, hi = lo - pad, hi + pad
+        L, R, T, B = 58, w - 16, 34, h - 28
+        n = len(same)
+        X = lambda i: L + (R - L) * i / (n - 1)
+        Y = lambda t: T + (B - T) * (t - lo) / (hi - lo)
+        for k in range(4):
+            tv = lo + (hi - lo) * k / 3
+            c.create_line(L, Y(tv), R, Y(tv), fill=LINE)
+            c.create_text(L - 6, Y(tv), text=fmt_short(tv), anchor="e", fill=DIM, font=("Consolas", 8))
+        c.create_line(*[v for i, b in enumerate(vals) for v in (X(i), Y(b))], fill=GOOD, width=2)
+        for i, (date, b, me) in enumerate(same):
+            r = 6 if me else 4
+            c.create_oval(X(i) - r, Y(b) - r, X(i) + r, Y(b) + r, fill=ACC if me else GOOD, outline="")
+        gain = vals[0] - vals[-1]
+        c.create_text(R, h - 6, anchor="se", fill=GOOD if gain > 0 else BAD, font=(FONT, 9, "bold"),
+                      text=(f"{gain:.2f}s faster than your first session" if gain > 0
+                            else f"{-gain:.2f}s slower than your first session"))
+
+    def _draw_corners(self, d):
+        c = self.c_corn
+        w, h = self._frame(c, "TIME LOST PER CORNER  (vs your best pass, average)")
+        acc = {}
+        for l in d["laps"]:
+            for cid, loss in (l.get("corners") or {}).items():
+                acc.setdefault(int(cid), []).append(loss)
+        if not acc:
+            c.create_text(w / 2, h / 2, text="Corner data appears after a few clean laps",
+                          fill=DIM, font=(FONT, 9))
+            return
+        items = sorted((k, stats.mean(v)) for k, v in acc.items())
+        mx = max(0.05, max(v for _, v in items))
+        top, bot = 34, h - 10
+        rowh = min(26, (bot - top) / len(items))
+        L, R = 46, w - 70
+        worst = max(items, key=lambda kv: kv[1])[0]
+        for i, (cid, v) in enumerate(items):
+            y = top + i * rowh + rowh / 2
+            c.create_text(L - 8, y, text=f"T{cid}", anchor="e", fill=TXT, font=("Consolas", 9, "bold"))
+            c.create_rectangle(L, y - rowh * 0.3, R, y + rowh * 0.3, fill=LINE, width=0)
+            bw = (R - L) * max(0.0, v) / mx
+            c.create_rectangle(L, y - rowh * 0.3, L + bw, y + rowh * 0.3,
+                               fill=BAD if cid == worst else ACC, width=0)
+            c.create_text(R + 8, y, text=f"+{max(0.0, v):.2f}s", anchor="w", fill=TXT, font=("Consolas", 9))
+
+    def _draw_rating(self, d):
+        c = self.c_rate
+        w, h = self._frame(c, "RACE RATING")
+        r = d.get("rating")
+        if not r:
+            c.create_text(w / 2, h / 2, text="Appears when you finish a race", fill=DIM, font=(FONT, 9))
+            return
+        c.create_text(14, 30, anchor="nw", text=str(r["overall"]), fill=ACC, font=(FONT, 30, "bold"))
+        c.create_text(84, 52, anchor="nw", text="/ 100", fill=DIM, font=(FONT, 11))
+        labels = {"pace": "Pace", "consistency": "Consistency", "racecraft": "Racecraft",
+                  "clean": "Clean racing", "management": "Race mgmt"}
+        y = 92
+        step = min(24, (h - 100) / 5)
+        for k, lab in labels.items():
+            v = r["scores"].get(k, 0)
+            c.create_text(14, y, anchor="w", text=lab, fill=TXT, font=(FONT, 9))
+            x0, x1 = 112, w - 52
+            c.create_rectangle(x0, y - 4, x1, y + 4, fill=LINE, width=0)
+            c.create_rectangle(x0, y - 4, x0 + (x1 - x0) * v / 20, y + 4,
+                               fill=GOOD if v >= 15 else (ACC if v >= 10 else BAD), width=0)
+            c.create_text(w - 10, y, anchor="e", text=f"{v}/20", fill=TXT, font=("Consolas", 9))
+            y += step
+
+    def _fill_text(self, d):
+        t = self.text
+        t.config(state="normal")
+        t.delete("1.0", "end")
+        r = d.get("rating")
+        if r:
+            t.insert("end", "TO BECOME A BETTER DRIVER\n", "h")
+            for i, tip in enumerate(r.get("tips", [])):
+                t.insert("end", f"{i + 1}. {tip}\n")
+            if r.get("notes"):
+                t.insert("end", "\n")
+                for n in r["notes"]:
+                    t.insert("end", f"- {n}\n", "d")
+            t.insert("end", "\n")
+        t.insert("end", "SETUP IDEAS\n", "h")
+        for sev, issue, fix in d.get("setup", [])[:5]:
+            t.insert("end", f"{issue}\n")
+            t.insert("end", f"   {fix}\n", "d")
+        if d.get("summary"):
+            t.insert("end", "\nENGINEER'S SUMMARY\n", "h")
+            t.insert("end", d["summary"] + "\n")
+        t.config(state="disabled")
+
+    # ------------------------------------------------------------------ tabs
+    def _show_tab(self, key):
+        self.tab = key
+        for k, f in (("over", self.tab_over), ("cmp", self.tab_cmp), ("notes", self.tab_notes)):
+            if k == key:
+                f.pack(fill="both", expand=True)
+            else:
+                f.pack_forget()
+            self.tab_buttons[k].config(bg=ACC if k == key else CARD, fg="#000" if k == key else TXT)
+        if key == "cmp":
+            self._draw_compare()
+
+    def _profile_data(self, profile_file):
+        path = os.path.join(os.path.dirname(self.dir), profile_file or "")
+        return self._load(path) if profile_file and os.path.exists(path) else None
+
+    # ------------------------------------------------------------------ compare laps
+    def _build_compare(self, main):
+        t = self.tab_cmp = tk.Frame(main, bg=BG)
+        bar = tk.Frame(t, bg=BG)
+        bar.pack(fill="x", pady=(10, 6))
+        self.cmp_a = tk.StringVar(value="")
+        self.cmp_b = tk.StringVar(value="")
+        menus = []
+        for label, var, col in (("Lap A (green)", self.cmp_a, GOOD), ("   vs   Lap B (yellow)", self.cmp_b, ACC)):
+            tk.Label(bar, text=label, fg=col, bg=BG, font=(FONT, 10, "bold")).pack(side="left")
+            m = tk.OptionMenu(bar, var, "")
+            m.configure(bg=CARD, fg=TXT, activebackground=LINE, activeforeground=TXT, relief="flat",
+                        highlightthickness=0, font=(FONT, 9), width=24)
+            m.pack(side="left", padx=6)
+            menus.append(m)
+        self.menu_a, self.menu_b = menus
+        self.cmp_info = tk.Label(t, text="", fg=TXT, bg=BG, font=(FONT, 10), anchor="w", justify="left")
+        self.cmp_info.pack(fill="x")
+        self.c_cmp = tk.Canvas(t, bg=CARD, highlightthickness=0, height=520)
+        self.c_cmp.pack(fill="both", expand=True, pady=(6, 0))
+        self.c_cmp.bind("<Configure>", lambda ev: self.tab == "cmp" and self._schedule_redraw())
+        self.cmp_choices = {}
+        self.cmp_key = None
+
+    def _refresh_compare_choices(self, d):
+        key = (d.get("id"), len(d["laps"]))
+        if key == self.cmp_key:
+            return
+        self.cmp_key = key
+        ch = {}
+        prof = self._profile_data(d.get("profile"))
+        if prof and prof.get("ref"):
+            ch[f"All-time best  {fmt(prof['ref']['lap_time'])}"] = ("ref", None)
+        sid = d.get("id")
+        for l in d["laps"]:
+            if l.get("trace"):
+                ch[f"Lap {l['n']}  {fmt(l['time'])}{'' if l['valid'] else ' (invalid)'}"] = ("lap", (sid, l["n"]))
+        self.cmp_choices = ch
+        names = list(ch)
+        for var, menu in ((self.cmp_a, self.menu_a), (self.cmp_b, self.menu_b)):
+            m = menu["menu"]
+            m.delete(0, "end")
+            for nm in names:
+                m.add_command(label=nm, command=lambda v=var, x=nm: (v.set(x), self._draw_compare()))
+        valid = [l for l in d["laps"] if l.get("trace") and l["valid"]]
+        laps = [n for n in names if n.startswith("Lap")]
+        if self.cmp_a.get() in names and self.cmp_b.get() in names:
+            return
+        if names:
+            best = min(valid, key=lambda l: l["time"]) if valid else None
+            a = names[0] if names[0].startswith("All-time") else (
+                next((n for n in laps if best and n.startswith(f"Lap {best['n']} ")), names[0]))
+            self.cmp_a.set(a)
+            self.cmp_b.set(laps[-1] if laps else names[-1])
+        else:
+            self.cmp_a.set("")
+            self.cmp_b.set("")
+
+    def _trace(self, name):
+        kind, ref = self.cmp_choices.get(name, (None, None))
+        if kind == "lap":
+            sid, n = ref
+            return self._load(os.path.join(self.dir, sid, f"lap_{n}.json"))
+        if kind == "ref":
+            d = self._load(self.selected)
+            prof = self._profile_data(d.get("profile")) if d else None
+            if not prof or not prof.get("ref"):
+                return None
+            r = prof["ref"]
+            return {"bin": 4.0, "v": [round(x * 3.6, 1) for x in r["v"][::2]],
+                    "thr": r["thr"][::2], "brk": r["brk"][::2], "t": r["t"][::2],
+                    "steer": r["steer"][::2]}
+        return None
+
+    def _draw_compare(self):
+        c = self.c_cmp
+        c.delete("all")
+        w, h = max(c.winfo_width(), 400), max(c.winfo_height(), 300)
+        A, B = self._trace(self.cmp_a.get()), self._trace(self.cmp_b.get())
+        if not A or not B:
+            c.create_text(w / 2, h / 2, fill=DIM, font=(FONT, 10), text="Drive a couple of full laps - "
+                          "then pick two laps above to compare them.")
+            self.cmp_info.config(text="")
+            return
+        n = min(len(A["v"]), len(B["v"]))
+        binm = A.get("bin", 4.0)
+        raw = [B["t"][i] - A["t"][i] for i in range(n)]
+        k = 6                                   # smooth out the 1/60 s timing steps
+        delta = [sum(raw[max(0, i - k):i + k + 1]) / len(raw[max(0, i - k):i + k + 1]) for i in range(n)]
+        delta[-1] = raw[-1]
+        L, R = 56, w - 14
+        X = lambda i: L + (R - L) * i / max(1, n - 1)
+        panels = [("GAP  (B vs A, above = B slower)", 0.26), ("SPEED km/h", 0.34),
+                  ("THROTTLE", 0.2), ("BRAKE", 0.2)]
+        top = 10
+        avail = h - 30
+        boxes = []
+        for title, frac in panels:
+            ph = avail * frac
+            boxes.append((top, top + ph - 8, title))
+            top += ph
+        # corners
+        d = self._load(self.selected)
+        prof = self._profile_data(d.get("profile")) if d else None
+        corners = prof.get("corners", []) if prof else []
+        for cn in corners:
+            i = cn["apex"] * 2.0 / binm
+            if 0 <= i < n:
+                c.create_line(X(i), 8, X(i), h - 20, fill=LINE, dash=(2, 4))
+                c.create_text(X(i), h - 10, text=f"T{cn['id']}", fill=DIM, font=("Consolas", 8))
+
+        def panel(box, series, lo, hi, colors, fill=False, zero=None, fmt_tick=None):
+            y0, y1, title = box
+            c.create_rectangle(L, y0, R, y1, outline=LINE)
+            c.create_text(L + 6, y0 + 4, anchor="nw", text=title, fill=DIM, font=(FONT, 8, "bold"))
+            Y = lambda v: y1 - (y1 - y0) * (v - lo) / max(1e-6, hi - lo)
+            if zero is not None:
+                c.create_line(L, Y(zero), R, Y(zero), fill=DIM)
+            for k in (lo, hi):
+                c.create_text(L - 4, Y(k), anchor="e", fill=DIM, font=("Consolas", 7),
+                              text=fmt_tick(k) if fmt_tick else f"{k:.0f}")
+            for s, col in zip(series, colors):
+                step = max(1, n // 900)
+                pts = []
+                for i in range(0, n, step):
+                    pts += (X(i), Y(max(lo, min(hi, s[i]))))
+                if len(pts) >= 4:
+                    c.create_line(*pts, fill=col, width=2 if col != DIM else 1)
+
+        m = max(0.05, max(abs(x) for x in delta))
+        panel(boxes[0], [delta], -m, m, [BAD], zero=0.0, fmt_tick=lambda v: f"{v:+.2f}")
+        vmax = max(max(A["v"][:n]), max(B["v"][:n]))
+        vmin = min(min(A["v"][:n]), min(B["v"][:n]))
+        panel(boxes[1], [A["v"], B["v"]], vmin - 5, vmax + 5, [GOOD, ACC])
+        panel(boxes[2], [A["thr"], B["thr"]], 0, 1.05, [GOOD, ACC], fmt_tick=lambda v: f"{v * 100:.0f}%")
+        panel(boxes[3], [A["brk"], B["brk"]], 0, 1.05, [GOOD, ACC], fmt_tick=lambda v: f"{v * 100:.0f}%")
+        c.create_text(R, h - 10, anchor="e", text="distance along the lap  ->", fill=DIM, font=(FONT, 8))
+
+        # where B gains / loses
+        per = []
+        for cn in corners:
+            i0, i1 = int(cn["s0"] * 2.0 / binm), int(cn["s1"] * 2.0 / binm)
+            if 0 <= i0 < i1 < n:
+                per.append((cn["id"], (B["t"][i1] - B["t"][i0]) - (A["t"][i1] - A["t"][i0])))
+        txt = f"Lap B is {raw[-1]:+.3f}s vs lap A."
+        if per:
+            lose = max(per, key=lambda x: x[1])
+            gain = min(per, key=lambda x: x[1])
+            if lose[1] > 0.02:
+                txt += f"   Loses most in T{lose[0]} ({lose[1]:+.2f}s)."
+            if gain[1] < -0.02:
+                txt += f"   Gains most in T{gain[0]} ({gain[1]:+.2f}s)."
+        self.cmp_info.config(text=txt)
+
+    # ------------------------------------------------------------------ setup notes
+    def _build_notes(self, main):
+        t = self.tab_notes = tk.Frame(main, bg=BG)
+        self.notes_title = tk.Label(t, text="", fg=TXT, bg=BG, font=(FONT, 11, "bold"), anchor="w")
+        self.notes_title.pack(fill="x", pady=(10, 2))
+        tk.Label(t, text="Write what you changed in the garage (e.g. 'front anti-roll bar -2, rear wing +1'). "
+                         "After 3 clean laps the engineer tells you if it helped.",
+                 fg=DIM, bg=BG, font=(FONT, 9), anchor="w", justify="left", wraplength=900).pack(fill="x")
+        row = tk.Frame(t, bg=BG)
+        row.pack(fill="x", pady=6)
+        self.note_entry = tk.Text(row, height=3, bg=CARD, fg=TXT, insertbackground=TXT, relief="flat",
+                                  font=(FONT, 10), wrap="word", padx=8, pady=6)
+        self.note_entry.pack(side="left", fill="x", expand=True)
+        tk.Button(row, text="Save change", command=self._save_note, bg=ACC, fg="#000", relief="flat",
+                  font=(FONT, 10, "bold"), padx=16, bd=0).pack(side="left", fill="y", padx=(8, 0))
+        self.notes_view = tk.Text(t, bg=CARD, fg=TXT, relief="flat", wrap="word", font=(FONT, 10),
+                                  highlightthickness=0, padx=12, pady=10)
+        self.notes_view.pack(fill="both", expand=True, pady=(6, 0))
+        self.notes_view.tag_configure("h", foreground=ACC, font=(FONT, 10, "bold"))
+        self.notes_view.tag_configure("d", foreground=DIM)
+        self.notes_view.tag_configure("g", foreground=GOOD)
+        self.notes_view.tag_configure("b", foreground=BAD)
+        self.notes_profile = None
+
+    def _save_note(self):
+        text = self.note_entry.get("1.0", "end").strip()
+        if not text or not self.notes_profile:
+            return
+        self.e.add_setup_note(self.notes_profile, text, self.notes_title.cget("text"))
+        self.note_entry.delete("1.0", "end")
+        d = self._load(self.selected)
+        if d:
+            self._fill_notes(d)
+
+    def _fill_notes(self, d):
+        self.notes_profile = d.get("profile")
+        self.notes_title.config(text=f"{d['track']} - {d['layout']}   |   {d['car']}")
+        notes = self.e.load_notes().get(self.notes_profile, [])
+        v = self.notes_view
+        v.config(state="normal")
+        v.delete("1.0", "end")
+        if not notes:
+            v.insert("end", "No setup changes saved for this track and car yet.", "d")
+        for nt in reversed(notes):
+            v.insert("end", nt["date"] + "\n", "h")
+            v.insert("end", nt["note"] + "\n")
+            if nt.get("result"):
+                dl = nt.get("delta")
+                v.insert("end", "Engineer: " + nt["result"] + "\n",
+                         "g" if (dl is not None and dl < -0.1) else ("b" if (dl is not None and dl > 0.1) else "d"))
+            else:
+                v.insert("end", "Waiting for 3 clean laps with this setup...\n", "d")
+            v.insert("end", "\n")
+        v.config(state="disabled")
+
+    def run(self):
+        self.root.mainloop()

@@ -1,0 +1,7 @@
+# personal data stays on each PC
+app/data/
+app/voices/
+app/runtime/
+app/config.json
+__pycache__/
+*.pyc

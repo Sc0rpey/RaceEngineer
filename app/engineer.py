@@ -1,0 +1,925 @@
+"""
+The race engineer brain: takes live telemetry, learns, and decides what to say.
+"""
+import glob
+import json
+import os
+import random
+import time
+from collections import deque
+
+from learner import BIN, LapBuffer, TrackProfile, DriverProfile, corner_metrics, kmh
+from setup_analyzer import SetupAnalyzer
+from strategy import Strategy, say_time, tenths, CRIT, STRAT, COACH, CHAT
+from race_rating import RaceRater, spoken, text_block
+from spotter import Spotter
+
+
+def fmt_time(sec):
+    m, s = divmod(sec, 60)
+    return f"{int(m)}:{s:06.3f}" if m >= 1 else f"{s:.3f}"
+
+
+class Engineer:
+    def __init__(self, data_dir, voice, cfg):
+        self.data_dir = data_dir
+        self.voice = voice
+        self.cfg = cfg
+        os.makedirs(data_dir, exist_ok=True)
+        self.driver = DriverProfile(data_dir)
+        self.setup = SetupAnalyzer()
+        self.strategy = Strategy(self.say, cfg)
+        self.rater = RaceRater()
+        self.spotter = Spotter(self._spot)
+        self.spotter.enabled = cfg.get("spotter", True)
+        self.last_rating = None
+        self.pending_cmp = None
+        self.focus = None
+        self.session = None
+        self.pending_note = None
+        self.notes_after = []
+        self.last_balance = {}
+        self.car_names = self._load_car_names()
+        self.coaching = cfg.get("coaching", True)
+        self.chatter = cfg.get("chatter", "Normal")
+        self.profile = None
+        self.key = None
+        self.buf = None
+        self.last = None
+        self.last_completed = None
+        self.pending_lap = None
+        self.cooldown = {}
+        self.last_coach_t = -1e9
+        self.evaluated = set()
+        self.pending_eval = {}
+        self.session_laps = []
+        self.session_corner_loss = {}
+        self.last_event_t = {}
+        self.inactive_since = None
+        self.summary_given = True
+        self.trace = deque(maxlen=900)
+        self.map_points = []
+        self.ui = {"msg": "Waiting for RaceRoom...", "status": "waiting", "setup": []}
+        here = os.path.dirname(os.path.abspath(__file__))
+        try:
+            self.version = open(os.path.join(here, "version.txt"), encoding="utf-8").read().strip()
+        except Exception:
+            self.version = "?"
+        upd = os.path.join(data_dir, "just_updated.txt")
+        if os.path.exists(upd):
+            try:
+                self.ui["msg"] = f"Updated to version {self.version}. Ready when you are."
+                os.remove(upd)
+            except Exception:
+                pass
+        self.messages = deque(maxlen=8)
+        self.welcomed = False
+
+    # ------------------------------------------------------------------ talk
+    # Radio levels. The spotter is never filtered (it doesn't go through here).
+    CHATTER_LEVELS = ("Full", "Normal", "Essentials")
+    ESSENTIAL_KEYS = {"tyrewarm", "tyrecold", "fuelshort", "fuelsave", "tyreplan", "pitwin", "pitwin0",
+                      "boxfuel", "boxtyre", "boxrem", "pen", "yellow", "blue", "cut"}
+
+    def _allowed(self, prio, key):
+        level = self.chatter
+        if prio >= CRIT or level == "Full":
+            return True
+        tel = self.last
+        racing = tel is not None and tel.session_type == 2
+        close = racing and (0 < tel.gap_ahead < 1.0 or 0 < tel.gap_behind < 1.0)
+        if level == "Essentials":
+            return key in self.ESSENTIAL_KEYS or (key or "").startswith("dmg_")
+        # Normal: no small talk, and no driving tips while you're fighting with a car
+        if prio == CHAT and key not in ("laptime", "lapcmp", "gaps"):
+            return False
+        if prio == COACH and close and not self.focus:
+            return False
+        return True
+
+    def say(self, text, prio=COACH, key=None, cooldown=0.0):
+        if not self._allowed(prio, key):
+            return False
+        now = self.last.t if self.last else 0.0
+        if key is not None:
+            last = self.cooldown.get(key)
+            if last is not None and now - last < cooldown:
+                return False
+            self.cooldown[key] = now
+        self.ui["msg"] = text
+        self.messages.appendleft(text)
+        self.voice.say(text, prio)
+        return True
+
+    def _spot(self, text, prio):
+        self.voice.say(text, prio)       # spotter calls skip the message log on the overlay
+
+    # ------------------------------------------------------------------ main
+    def process(self, tel):
+        if tel is None:
+            self.ui["status"] = "waiting"
+            return
+        self.last_prev = self.last
+        self.last = tel
+        if self.rater.racing and not self.rater.done and tel.finish_status == 1:
+            self._race_finished(tel)
+        if not tel.active:
+            self._handle_inactive(tel)
+            return
+        self.inactive_since = None
+        self.ui["status"] = "driving"
+
+        key = (tel.track, tel.layout, tel.car_id)
+        if key != self.key or self.buf is None:
+            self._new_session(tel, key)
+
+        prev = self.last_prev if (self.last_prev and self.last_prev.active) else None
+        self.spotter.update(tel)
+        self.strategy.on_sample(tel)
+        self.rater.on_sample(tel)
+        self.setup.update(tel)
+        self._detect_events(tel)
+
+        # lap completed?
+        if self.last_completed is not None and tel.completed_laps > self.last_completed:
+            self.pending_lap = (self.buf, tel.t, tel.completed_laps, self.last_completed)
+            self.buf = self._new_buffer(tel)
+        elif prev and tel.lap_dist + 200 < prev.lap_dist and tel.completed_laps == self.last_completed:
+            # jumped back (reset to pits / restart) -> this lap doesn't count
+            self.buf = self._new_buffer(tel)
+            self.buf.invalid = True
+        self.last_completed = tel.completed_laps
+        if self.pending_lap and (tel.t - self.pending_lap[1] > 0.4):
+            self._finish_lap(tel, *self.pending_lap)
+            self.pending_lap = None
+
+        if self.pending_cmp:
+            self._lap_comparison(tel)
+
+        b = self.buf
+        if tel.in_pitlane:
+            b.pit = True
+        if not tel.lap_valid:
+            b.invalid = True
+        idx = b.add(tel)
+        if idx >= 0:
+            self._live_coaching(tel, idx)
+        self._update_ui(tel, idx)
+
+    # ------------------------------------------------------------------
+    def _new_buffer(self, tel):
+        b = LapBuffer(tel.layout_len)
+        b.fuel_start = tel.fuel_left
+        b.wear_start = list(tel.tire_wear)
+        b.corner_loss, b.corner_time = {}, {}
+        self.evaluated = set()
+        self.map_points = []
+        return b
+
+    def _new_session(self, tel, key):
+        if self.profile:
+            self.profile.save()
+        self.key = key
+        car_name = self.car_names.get(str(tel.car_id), f"car {tel.car_id}")
+        self.profile = TrackProfile(self.data_dir, tel.track, tel.layout, tel.car_id,
+                                    car_name, tel.layout_len)
+        self.buf = self._new_buffer(tel)
+        self.buf.invalid = True            # we joined mid-lap
+        self.last_completed = tel.completed_laps
+        self.setup.reset()
+        self.strategy.reset()
+        self.rater.reset()
+        self.session_laps = []
+        self.session_corner_loss = {}
+        self.pending_eval = {}
+        self.summary_given = False
+        self.focus = None
+        self.session = {
+            "id": time.strftime("%Y-%m-%d_%H-%M-%S"), "date": time.strftime("%Y-%m-%d %H:%M"),
+            "track": tel.track, "layout": tel.layout, "car": car_name, "car_id": tel.car_id,
+            "profile": os.path.basename(self.profile.path), "types": [], "laps": [],
+            "best_before": self.profile.ref_time, "rating": None, "setup": [], "summary": "",
+            "corners": len(self.profile.corners), "live": True}
+        self.ui["track"] = f"{tel.track} - {tel.layout}"
+        self.ui["car"] = car_name
+        p = self.profile
+        if p.ref_time:
+            msg = (f"Radio check. {tel.track}, {tel.layout}. I know this one. Your best here is "
+                   f"{say_time(p.ref_time)} over {p.d['laps_valid']} laps. Let's beat it.")
+        else:
+            msg = (f"Radio check. {tel.track}, new track for us in this car. "
+                   f"Give me a few clean laps and I'll start learning your lines.")
+        self.say(msg, STRAT)
+
+    def _handle_inactive(self, tel):
+        self.ui["status"] = "garage" if tel.in_garage else "paused"
+        if self.inactive_since is None:
+            self.inactive_since = time.time()
+        if (not self.summary_given and self.session_laps and tel.in_garage
+                and time.time() - self.inactive_since > 3):
+            self.summary_given = True
+            self.say(self.summary_text(spoken=True), STRAT)
+            self._write_session_report()
+            self.save_session(final=True)
+            if self.profile:
+                self.profile.save()
+            self.driver.save()
+            self.setup.reset()  # setup may change in the garage
+
+    # ------------------------------------------------------------------ events
+    def _event(self, tel, kind, debounce):
+        last = self.last_event_t.get(kind, -1e9)
+        if tel.t - last < debounce:
+            return False
+        self.last_event_t[kind] = tel.t
+        idx = int(tel.lap_dist / BIN)
+        if self.buf:
+            self.buf.events.append((idx, kind))
+        self.setup.add_event(kind)
+        self.rater.on_event(kind)
+        return True
+
+    def _detect_events(self, tel):
+        v = tel.speed
+        ts = [abs(x) for x in tel.tire_speed]
+        if v > 15 and max(ts) > 1 and not tel.in_pitlane:
+            if tel.brake > 0.3:
+                if min(ts[0], ts[1]) < 0.8 * v:
+                    self._event(tel, "lock_front", 1.5)
+                elif min(ts[2], ts[3]) < 0.8 * v:
+                    self._event(tel, "lock_rear", 1.5)
+        if 5 < v < 70 and tel.throttle > 0.5 and max(ts) > 1.15 * v + 1.0 and tel.gear >= 1:
+            self._event(tel, "spin", 1.5)
+        if v > 10 and sum(1 for x in tel.tire_on_track if not x) >= 3:
+            self._event(tel, "off", 3.0)
+
+    # ------------------------------------------------------------------ coaching
+    def _live_coaching(self, tel, idx):
+        p = self.profile
+        if not p or not p.ref or not p.corners or tel.in_pitlane or self.buf.pit:
+            return
+        for c in p.corners:
+            cid = c["id"]
+            if cid in self.evaluated:
+                continue
+            if c["s1"] + 5 <= idx < c["s1"] + 60:
+                self.evaluated.add(cid)
+                b = self.buf
+                if b.started_at_idx is None or b.started_at_idx > c["s0"]:
+                    return
+                m = corner_metrics(b.finalized(), c, b.events)
+                if not m:
+                    return
+                st = p.corner_stat(cid)
+                prev_best, best_m = st["best"], st.get("best_metrics")
+                loss = (m["time"] - prev_best) if prev_best is not None else None
+                self._evaluate_previous_advice(cid, m["time"])
+                clean = not m["offtrack"] and not b.invalid
+                if self.focus:
+                    if cid == self.focus:
+                        if m["offtrack"]:
+                            self.say(f"Turn {cid}, off track. Reset and try again.", STRAT)
+                        else:
+                            self._coach_corner(tel, c, m, best_m, loss, practice=True)
+                elif self.coaching and not m["offtrack"]:
+                    self._coach_corner(tel, c, m, best_m, loss)
+                if clean:
+                    p.learn_corner(cid, m, loss)
+                    p.learn_grip(m)
+                    if loss is not None:
+                        self.session_corner_loss.setdefault(cid, []).append(loss)
+                        b.corner_loss[cid] = round(loss, 3)
+                        b.corner_time[cid] = round(m["time"], 3)
+                return
+
+    def _evaluate_previous_advice(self, cid, corner_time):
+        pend = self.pending_eval.pop(cid, None)
+        if not pend:
+            return
+        kind, before = pend
+        improved = corner_time < before - 0.03
+        self.profile.record_advice_result(cid, kind, improved)
+        self.driver.advice_type_result(kind, improved)
+
+    def _coach_corner(self, tel, c, m, best, loss, practice=False):
+        """best = how you drove this corner on your fastest pass through it."""
+        cid = c["id"]
+        name = f"Turn {cid}"
+        t = tel.t
+        p = self.profile
+        cands = []   # (score, kind, text)
+
+        def d(key):
+            if not best:
+                return None
+            a, b = m.get(key), best.get(key)
+            if a is None or b is None:
+                return None
+            return a - b
+
+        # --- things that are always worth a call -------------------------
+        if m["front_lockups"]:
+            cands.append((0.45, "lockup", f"Lock-up into {name}. Ease the brake pressure at the end of the braking zone."))
+        elif m["lockups"]:
+            cands.append((0.4, "lockup", f"Rear lock-up into {name}. Be gentler on the initial brake application."))
+        if m["wheelspin"]:
+            cands.append((0.35, "spin", f"Wheelspin out of {name}. Be more progressive with the throttle."))
+        if m["coast_m"] > 25:
+            cands.append((0.1 + m["coast_m"] / 200, "coast",
+                          f"{name}, you're coasting about {m['coast_m']:.0f} metres. Go straight from brake to throttle."))
+        if m["throttle_lifts"]:
+            cands.append((0.2, "hesitation", f"{name}, you lifted on the exit. Once you're on the power, commit to it."))
+
+        # --- grip potential: is there grip you are not using? -------------
+        cap = p.grip_cap(m["min_speed"])
+        if cap and m.get("apex_lat") and m["min_speed"] > 40:
+            use = m["apex_lat"] / cap
+            if use < 0.85:
+                cands.append(((1 - use) * 1.6, "grip_potential", random.choice([
+                    f"{name}, you're only using {use * 100:.0f} percent of the grip at the apex. Carry more minimum speed.",
+                    f"{name}, there's more grip there. Roll more speed into the apex, the car can take it.",
+                ])))
+        dcap = p.decel_cap()
+        if dcap and m.get("decel_peak") and m["entry_speed"] - m["min_speed"] > 30:
+            use = m["decel_peak"] / dcap
+            if use < 0.8:
+                cands.append(((1 - use) * 1.2, "brake_harder",
+                              f"{name}, your braking is soft, {use * 100:.0f} percent of the car's max. Brake later and harder."))
+
+        # --- compared with your best pass through this corner -------------
+        if loss is not None and loss > self.cfg["coach_min_loss"]:
+            bp, ms, on = d("brake_point_m"), d("min_speed"), d("throttle_on_m")
+            ex, co = d("exit_speed"), d("coast_m")
+            if bp is not None and bp < -8 and (ms is None or ms < 2):
+                cands.append((min(0.5, -bp / 60) + loss, "brake_later", random.choice([
+                    f"{name}, you braked {-bp:.0f} metres earlier than your best there. Brake later.",
+                    f"{name}, braking point is {-bp:.0f} metres early. Trust the car, brake later.",
+                ])))
+            if bp is not None and bp > 8 and ms is not None and ms < -3:
+                cands.append((loss + 0.2, "brake_too_late",
+                              f"{name}, you braked too late and scrubbed {(-ms):.0f} k p h. A touch earlier and release smoothly."))
+            elif ms is not None and ms < -3:
+                cands.append((loss + (-ms) / 25, "carry_speed", random.choice([
+                    f"{name}, minimum speed {(-ms):.0f} k p h down on your best. Carry more speed in, release the brake earlier.",
+                    f"{name}, you're over-slowing, {(-ms):.0f} k p h down at the apex. Let it roll.",
+                ])))
+            if ms is not None and ms > 3 and ex is not None and ex < -3:
+                cands.append((loss + 0.15, "overdrive",
+                              f"{name}, too much speed in and the exit suffered. Slow in, fast out."))
+            if on is not None and on > 10:
+                cands.append((loss + min(0.4, on / 80), "throttle_earlier",
+                              f"{name}, you can pick up the throttle {on:.0f} metres earlier."))
+            if ex is not None and ex < -4 and not (ms is not None and ms > 3):
+                cands.append((loss + (-ex) / 30, "exit",
+                              f"{name}, exit speed {(-ex):.0f} k p h down. Open the steering earlier, use all the road."))
+            if co is not None and co > 15 and m["coast_m"] <= 25:
+                cands.append((loss + co / 150, "coast",
+                              f"{name}, you're coasting more than on your best lap. Brake to throttle, no gap."))
+        elif loss is not None and loss < -0.05:
+            cands.append((0.05, "praise", random.choice([
+                f"Nice, {name} was your best yet. Keep doing that.",
+                f"Good job through {name}, {tenths(loss)} quicker than ever.",
+            ])))
+
+        if practice:
+            st = self.profile.corner_stat(cid)
+            best_t = st["best"]
+            head = f"{name}, {m['time']:.2f}"
+            if best_t is not None:
+                head += (", new best through there." if m["time"] < best_t
+                         else f", best is {best_t:.2f}.")
+            else:
+                head += "."
+            head += f" Min speed {m['min_speed']:.0f}."
+            tip = ""
+            real = [x for x in cands if x[1] != "praise"]
+            if real:
+                real.sort(reverse=True)
+                tip = real[0][2]
+                if tip.startswith(name + ", "):
+                    tip = tip[len(name) + 2:]
+                    tip = tip[0].upper() + tip[1:]
+                self.pending_eval[cid] = (real[0][1], m["time"])
+            elif loss is not None and loss <= 0.03:
+                tip = "Good one, do it again."
+            self.say((head + " " + tip).strip(), STRAT)
+            return
+        if not cands:
+            return
+        # learning: favour the kind of advice that has made you faster before
+        scored = []
+        for score, kind, text in cands:
+            w = self.profile.advice_score(cid, kind) * (0.5 + self.driver.advice_type_score(kind))
+            scored.append((score * w, kind, text))
+        scored.sort(reverse=True)
+        score, kind, text = scored[0]
+
+        if kind == "praise":
+            if t - self.cooldown.get("praise", -1e9) < 90:
+                return
+            self.cooldown["praise"] = t
+        elif t - self.last_coach_t < self.cfg["coach_gap_s"]:
+            return
+        if self.say(text, COACH, f"corner{cid}{kind}", self.cfg["same_advice_cooldown_s"]):
+            self.last_coach_t = t
+            if kind != "praise":
+                self.pending_eval[cid] = (kind, m["time"])
+
+    # ------------------------------------------------------------------ laps
+    def _finish_lap(self, tel, b, t_done, completed, prev_completed):
+        lap_time = tel.lap_time_previous if tel.lap_time_previous > 0 else None
+        cov = b.coverage()
+        valid = (not b.invalid and not b.pit and cov > 0.93 and b.started_at_idx is not None
+                 and b.started_at_idx < 25 and lap_time is not None and lap_time > 10
+                 and tel.session_phase in (-1, 5))
+        p = self.profile
+        fuel_used = (b.fuel_start - tel.fuel_left) if (b.fuel_start is not None and b.fuel_start >= 0) else None
+        wear_used = None
+        if b.wear_start and min(b.wear_start) > 0:
+            wear_used = max(b.wear_start[i] - tel.tire_wear[i] for i in range(4))
+        self.strategy.on_lap(tel, lap_time if valid else None, valid, fuel_used, wear_used, b.pit)
+        self.rater.on_lap(lap_time, valid)
+        self.setup.lap_done()
+        if lap_time is None or b.pit:
+            self._refresh_setup()
+            return
+        p.add_lap_time(lap_time, valid)
+        self.session_laps.append((lap_time, valid))
+        self.driver.d["laps"] += 1
+
+        lap = b.finalized() if cov > 0.9 else None
+        if lap:
+            # global style learning (habits across all tracks)
+            for c in p.corners:
+                m = corner_metrics(lap, c, b.events)
+                if m:
+                    self.driver.learn("coast_m", m["coast_m"])
+                    self.driver.learn("trail_m", m["trail_m"])
+                    self.driver.learn("throttle_lifts", m["throttle_lifts"])
+
+        self._lap_msgs = []
+        self._lap_msgs_queue = []
+        hold = tel.session_type == 2 and bool(tel.ahead_name or tel.behind_name)
+        old_best = p.ref_time
+        if valid and (old_best is None or lap_time < old_best):
+            p.set_reference(lap, lap_time)
+            if old_best is None:
+                self._lap_say(f"Lap time {say_time(lap_time)}. That's our first reference lap, "
+                         f"I've found {len(p.corners)} corners. Now let's go faster.", STRAT)
+            else:
+                self._lap_say(random.choice([
+                    f"Purple! New personal best, {say_time(lap_time)}, {tenths(old_best - lap_time)} quicker.",
+                    f"Great lap! {say_time(lap_time)}, new best by {tenths(old_best - lap_time)}.",
+                ]), STRAT)
+        elif valid:
+            delta = lap_time - old_best
+            text = f"{say_time(lap_time)}, {tenths(delta)} off your best."
+            worst = self._worst_corner_this_lap()
+            if worst and worst[1] > 0.12:
+                text += f" Most time lost in Turn {worst[0]}, {tenths(worst[1])}."
+            self._lap_say(text, CHAT, "laptime", 5)
+        else:
+            self._lap_say(f"{say_time(lap_time)}, lap not counted.", CHAT, "laptime", 5)
+
+        self._record_lap(tel, b, lap_time, valid)
+        if valid:
+            self._check_setup_note(lap_time)
+        if hold:
+            self.pending_cmp = {"t": tel.t, "lap": lap_time, "behind": tel.behind_name,
+                                "behind_laps": tel.behind_laps, "intro": " ".join(self._lap_msgs)}
+        else:
+            for text, prio, key in self._lap_msgs_queue:
+                self.say(text, prio, key, 5)
+        self._lap_msgs_queue = []
+
+        if len(self.session_laps) % 5 == 0:
+            p.save()
+            self.driver.save()
+        self._refresh_setup()
+
+    # ------------------------------------------------------------------ setup notes
+    def notes_path(self):
+        return os.path.join(self.data_dir, "setup_notes.json")
+
+    def load_notes(self):
+        try:
+            with open(self.notes_path(), "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return {}
+
+    def _save_notes(self, notes):
+        with open(self.notes_path() + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(notes, f, indent=1)
+        os.replace(self.notes_path() + ".tmp", self.notes_path())
+
+    def _baseline(self, profile_file):
+        """Typical pace before a change: median of the best 3 clean laps of the latest session."""
+        laps = []
+        if self.profile and os.path.basename(self.profile.path) == profile_file:
+            laps = [lt for lt, ok in self.session_laps if ok]
+        if len(laps) < 3:
+            folder = os.path.join(self.data_dir, "sessions")
+            for p in sorted(glob.glob(os.path.join(folder, "*.json")), reverse=True):
+                try:
+                    with open(p, "r", encoding="utf-8") as f:
+                        s = json.load(f)
+                except Exception:
+                    continue
+                if s.get("profile") == profile_file:
+                    v = [l["time"] for l in s["laps"] if l["valid"]]
+                    if len(v) >= 3:
+                        laps = v
+                        break
+        if len(laps) < 3:
+            return None
+        return sorted(laps)[1]
+
+    def add_setup_note(self, profile_file, text, label=""):
+        text = text.strip()
+        if not text:
+            return None
+        notes = self.load_notes()
+        note = {"date": time.strftime("%Y-%m-%d %H:%M"), "note": text, "label": label,
+                "baseline": self._baseline(profile_file), "balance_before": dict(self.last_balance),
+                "result": None}
+        notes.setdefault(profile_file, []).append(note)
+        self._save_notes(notes)
+        self.pending_note = (profile_file, len(notes[profile_file]) - 1)
+        self.notes_after = []
+        self.setup.reset()          # judge the car's balance fresh after the change
+        self.say(f"Setup change noted: {text}. Give me three clean laps and I'll tell you if it helped.", CRIT)
+        return note
+
+    def _check_setup_note(self, lap_time):
+        if not self.pending_note or not self.profile:
+            return
+        pf, idx = self.pending_note
+        if os.path.basename(self.profile.path) != pf:
+            return
+        self.notes_after.append(lap_time)
+        if len(self.notes_after) < 3:
+            return
+        notes = self.load_notes()
+        try:
+            note = notes[pf][idx]
+        except (KeyError, IndexError):
+            self.pending_note = None
+            return
+        new = sorted(self.notes_after)[1]
+        base = note.get("baseline")
+        parts = []
+        if base:
+            d = new - base
+            note["delta"] = round(d, 3)
+            if d < -0.1:
+                parts.append(f"That setup change worked, about {tenths(d)} a lap quicker.")
+            elif d > 0.1:
+                parts.append(f"That setup change cost us about {tenths(d)} a lap. Think about going back.")
+            else:
+                parts.append("No real difference in lap time from that setup change.")
+        else:
+            parts.append(f"With the new setup your typical lap is {say_time(new)}.")
+        bal_now = {k: v[0] for k, v in self.setup.balance().items()}
+        before = note.get("balance_before") or {}
+        for ph in ("entry", "mid", "exit"):
+            b, a = before.get(ph), bal_now.get(ph)
+            if b in ("understeer", "oversteer") and a == "neutral":
+                parts.append(f"The {ph} {b} is gone.")
+            elif a in ("understeer", "oversteer") and b != a and b is not None:
+                parts.append(f"Watch out, now there's {ph} {a}.")
+        note["result"] = " ".join(parts)
+        note["after"] = round(new, 3)
+        self._save_notes(notes)
+        self.pending_note = None
+        self.say(note["result"], STRAT)
+
+    # ------------------------------------------------------------------ session file (for the app)
+    SESSION_NAMES = {0: "Practice", 1: "Qualifying", 2: "Race", 3: "Warmup"}
+
+    def _record_lap(self, tel, b, lap_time, valid):
+        s = self.session
+        if not s:
+            return
+        st = self.SESSION_NAMES.get(tel.session_type, "Session")
+        if st not in s["types"]:
+            s["types"].append(st)
+        n = len(s["laps"]) + 1
+        has_trace = False
+        if b.coverage() > 0.9:
+            try:
+                lap = b.finalized()
+                step = 2                      # every 4 metres
+                trace = {"bin": BIN * step,
+                         "v": [round(x * 3.6, 1) for x in lap["v"][::step]],
+                         "thr": [round(x, 2) for x in lap["thr"][::step]],
+                         "brk": [round(x, 2) for x in lap["brk"][::step]],
+                         "steer": [round(x, 2) for x in lap["steer"][::step]],
+                         "t": [round(x, 3) for x in lap["t"][::step]],
+                         "gear": [int(x) for x in lap["gear"][::step]]}
+                folder = os.path.join(self.data_dir, "sessions", s["id"])
+                os.makedirs(folder, exist_ok=True)
+                with open(os.path.join(folder, f"lap_{n}.json"), "w", encoding="utf-8") as f:
+                    json.dump(trace, f, separators=(",", ":"))
+                has_trace = True
+            except Exception as ex:
+                print("[session] lap trace not saved:", ex)
+        s["laps"].append({"n": n, "trace": has_trace, "time": round(lap_time, 3), "valid": bool(valid),
+                          "pos": tel.position, "type": st, "corners": dict(b.corner_loss),
+                          "corner_times": dict(b.corner_time),
+                          "fuel": round(tel.fuel_left, 2) if tel.fuel_left >= 0 else None,
+                          "tyre": round(min(tel.tire_wear), 3) if min(tel.tire_wear) > 0 else None})
+        self.save_session()
+
+    def save_session(self, final=False):
+        s = self.session
+        if not s or not s["laps"]:
+            return
+        try:
+            s["setup"] = [list(r) for r in self.setup.recommendations()]
+            s["summary"] = self.summary_text()
+            s["live"] = not final
+            folder = os.path.join(self.data_dir, "sessions")
+            os.makedirs(folder, exist_ok=True)
+            path = os.path.join(folder, s["id"] + ".json")
+            with open(path + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(s, f)
+            os.replace(path + ".tmp", path)
+        except Exception as ex:
+            print("[session] save failed:", ex)
+
+    def set_focus(self, cid):
+        """Practice mode: only coach this corner (None = normal coaching)."""
+        self.focus = cid
+        self.ui["focus"] = cid
+        if cid:
+            self.say(f"Practice mode, Turn {cid}. I'll only talk about Turn {cid}, "
+                     f"with your time through it every lap.", CRIT)
+        else:
+            self.say("Practice mode off. Back to normal coaching.", CRIT)
+
+    def _lap_say(self, text, prio=CHAT, key=None, cooldown=0.0):
+        self._lap_msgs.append(text)
+        self._lap_msgs_queue.append((text, prio, key))
+
+    def _lap_comparison(self, tel):
+        """After your lap: your time vs the last lap of the cars ahead and behind."""
+        pc = self.pending_cmp
+        waited = tel.t - pc["t"]
+        behind_done = (tel.behind_name != pc["behind"] or tel.behind_laps > pc["behind_laps"]
+                       or not tel.behind_name)
+        limit = min(15.0, max(3.0, (tel.gap_behind if tel.gap_behind > 0 else 0) + 2.5))
+        if not behind_done and waited < limit:
+            return
+        self.pending_cmp = None
+        me = pc["lap"]
+        parts, shown = [], [f"You {fmt_time(me)}"]
+
+        def short(name):
+            name = name.encode("ascii", "ignore").decode().strip()
+            bits = name.split()
+            return bits[-1] if bits else "him"
+
+        if tel.ahead_name and tel.ahead_last > 0:
+            d = me - tel.ahead_last
+            who = short(tel.ahead_name)
+            if abs(d) < 0.05:
+                parts.append(f"Car ahead, {who}, did {say_time(tel.ahead_last)}, same pace.")
+            elif d < 0:
+                parts.append(f"Car ahead, {who}, did {say_time(tel.ahead_last)}. You were {tenths(d)} quicker.")
+            else:
+                parts.append(f"Car ahead, {who}, did {say_time(tel.ahead_last)}. He was {tenths(d)} quicker.")
+            shown.insert(0, f"Ahead {fmt_time(tel.ahead_last)}")
+        if tel.behind_name and tel.behind_last > 0 and tel.behind_laps > pc["behind_laps"]:
+            d = me - tel.behind_last
+            who = short(tel.behind_name)
+            if abs(d) < 0.05:
+                parts.append(f"Behind, {who}, {say_time(tel.behind_last)}, same pace.")
+            elif d < 0:
+                parts.append(f"Behind, {who}, {say_time(tel.behind_last)}. You pulled {tenths(d)} on him.")
+            else:
+                parts.append(f"Behind, {who}, {say_time(tel.behind_last)}. He was {tenths(d)} quicker.")
+            shown.append(f"Behind {fmt_time(tel.behind_last)}")
+        intro = pc.get("intro", "")
+        if parts:
+            self.ui["cmp"] = "   ".join(shown)
+        if parts or intro:
+            self.say((intro + " " + " ".join(parts)).strip(), STRAT, "lapcmp", 3)
+
+    def _worst_corner_this_lap(self):
+        worst = None
+        for cid, losses in self.session_corner_loss.items():
+            if losses and (worst is None or losses[-1] > worst[1]):
+                worst = (cid, losses[-1])
+        return worst
+
+    def _refresh_setup(self):
+        self.ui["setup"] = self.setup.recommendations()
+        bal = self.setup.balance()
+        if bal:
+            self.last_balance = {k: v[0] for k, v in bal.items()}
+
+    # ------------------------------------------------------------------ reports
+    def opportunities(self, n=3):
+        """Corners with the most average time to find (learned over all your laps)."""
+        if not self.profile:
+            return []
+        out = []
+        for cid, st in self.profile.d["corner_stats"].items():
+            if st.get("loss_ema") is not None and st["n"] >= 2:
+                out.append((st["loss_ema"], int(cid), self.profile.corner_consistency(cid)))
+        out.sort(reverse=True)
+        return out[:n]
+
+    def summary_text(self, spoken=False):
+        valid = [lt for lt, ok in self.session_laps if ok]
+        parts = []
+        if valid:
+            parts.append(f"Session done. {len(valid)} clean laps, best {say_time(min(valid))}.")
+            if len(valid) >= 3:
+                s = sorted(valid)[: max(3, len(valid) // 2)]
+                spread = s[-1] - s[0]
+                parts.append(f"Your laps were within {tenths(spread)} of each other." if spread < 1
+                             else f"Consistency needs work, laps spread over {spread:.1f} seconds.")
+        opp = [o for o in self.opportunities(2) if o[0] > 0.03]
+        if opp:
+            parts.append("The most time to find is in " +
+                         " and ".join(f"Turn {cid}, about {tenths(l)}" for l, cid, _ in opp) + ".")
+        style = self.driver.d["style"]
+        if style.get("coast_m", 0) > 12:
+            parts.append("General habit: you coast between brake and throttle. Overlap them more.")
+        recs = [r for r in self.setup.recommendations() if r[0] >= 2]
+        if recs:
+            parts.append(f"Setup: {recs[0][1]}. {recs[0][2]}")
+        return " ".join(parts) or "No clean laps to report."
+
+    def _write_session_report(self):
+        try:
+            os.makedirs(os.path.join(self.data_dir, "sessions"), exist_ok=True)
+            name = time.strftime("%Y-%m-%d_%H-%M") + ".txt"
+            p = self.profile
+            lines = [f"Session report {time.strftime('%Y-%m-%d %H:%M')}",
+                     f"Track: {p.d['track']} - {p.d['layout']}   Car: {p.d['car_name']}", ""]
+            lines += [f"Lap {i + 1}: {say_time(lt)}{'' if ok else '  (invalid)'}"
+                      for i, (lt, ok) in enumerate(self.session_laps)]
+            lines += ["", "Corners (avg time lost vs your best lap, consistency):"]
+            for cid, st in sorted(p.d["corner_stats"].items(), key=lambda kv: int(kv[0])):
+                if st.get("loss_ema") is None:
+                    continue
+                cons = p.corner_consistency(cid)
+                mm = st["metrics"]
+                lines.append(f"  Turn {cid:>2}: loss {st['loss_ema']:+.2f}s  "
+                             f"+/-{(cons or 0):.2f}s  min speed {mm.get('min_speed', 0):.0f} km/h  "
+                             f"coast {mm.get('coast_m', 0):.0f} m")
+            lines += ["", "Setup suggestions:"]
+            lines += [f"  - {a}: {b}" for _, a, b in self.setup.recommendations()]
+            lines += ["", "Engineer summary:", "  " + self.summary_text()]
+            with open(os.path.join(self.data_dir, "sessions", name), "w", encoding="utf-8") as f:
+                f.write("\n".join(lines))
+        except Exception as e:
+            print("[report] failed:", e)
+
+    def _race_finished(self, tel):
+        p = self.profile
+        r = self.rater.finish(tel, p.ref_time if p else None, self.opportunities(3), self.driver.d["style"])
+        self.last_rating = r
+        self.ui["rating"] = text_block(r)
+        if self.session:
+            self.session["rating"] = r
+            self.save_session()
+        self.say("Chequered flag. " + spoken(r), CRIT)
+        try:
+            os.makedirs(os.path.join(self.data_dir, "sessions"), exist_ok=True)
+            name = time.strftime("%Y-%m-%d_%H-%M") + "_race_rating.txt"
+            head = f"{p.d['track']} - {p.d['layout']}   {p.d['car_name']}\n\n" if p else ""
+            with open(os.path.join(self.data_dir, "sessions", name), "w", encoding="utf-8") as f:
+                f.write(head + text_block(r))
+            hist = self.driver.d.setdefault("race_ratings", [])
+            hist[:] = [h for h in hist if h.get("scale") == 100]
+            hist.append({"date": time.strftime("%Y-%m-%d"), "scale": 100, "overall": r["overall"],
+                         **r["scores"]})
+            if len(hist) >= 2:
+                diff = hist[-1]["overall"] - sum(h["overall"] for h in hist[-6:-1]) / len(hist[-6:-1])
+                if abs(diff) >= 3:
+                    self.say(("That's better than your recent races, up " if diff > 0 else
+                              "A bit below your recent races, down ") + f"{abs(diff):.0f} points.", STRAT)
+            self.driver.save()
+        except Exception as ex:
+            print("[rating] save failed:", ex)
+
+    # ------------------------------------------------------------------ commands
+    def command(self, cmd):
+        tel = self.last
+        if cmd == "status" and tel:
+            text = self.strategy.status_text(tel)
+            opp = self.opportunities(1)
+            if opp and opp[0][0] > 0.05:
+                text += f" Focus on Turn {opp[0][1]}, that's where the most time is."
+            self.say(text, CRIT)
+        elif cmd == "setup":
+            self._refresh_setup()
+            recs = self.ui["setup"]
+            if recs:
+                text = " ".join(f"{r[1]}. {r[2]}" for r in recs[:2])
+                self.say(text, CRIT)
+        elif cmd == "coach":
+            self.coaching = not self.coaching
+            self.say("Corner coaching on." if self.coaching else "Okay, I'll keep quiet on the corners.", CRIT)
+        elif cmd == "mute":
+            self.voice.muted = not self.voice.muted
+            self.ui["msg"] = "Voice muted" if self.voice.muted else "Voice on"
+            if not self.voice.muted:
+                self.say("Radio back on.", CRIT)
+        elif cmd == "summary":
+            self.say(self.summary_text(spoken=True), CRIT)
+        elif cmd == "practice":
+            corners = [c["id"] for c in self.profile.corners] if self.profile else []
+            if not corners:
+                self.say("I need a clean lap first to find the corners.", CRIT)
+                return
+            nxt = corners[0] if self.focus is None else next((c for c in corners if c > self.focus), None)
+            self.set_focus(nxt)
+        elif cmd == "chatter":
+            lv = self.CHATTER_LEVELS
+            self.chatter = lv[(lv.index(self.chatter) + 1) % len(lv) if self.chatter in lv else 1]
+            self.cfg["chatter"] = self.chatter
+            self.say({"Full": "Full radio. I'll tell you everything.",
+                      "Normal": "Normal radio. Tips and the important stuff, quiet when you're racing someone.",
+                      "Essentials": "Essentials only. Pit calls, flags, fuel and tyres. Spotter stays on."}
+                     [self.chatter], CRIT)
+        elif cmd == "spotter":
+            self.spotter.enabled = not self.spotter.enabled
+            self.cfg["spotter"] = self.spotter.enabled
+            self.say("Spotter on." if self.spotter.enabled else "Spotter off.", CRIT)
+        elif cmd == "voice":
+            p = self.voice.next_preset()
+            self.ui["voice"] = p[0]
+            self.say(p[5], CRIT)
+        elif cmd == "rating":
+            if self.last_rating:
+                self.say(spoken(self.last_rating), CRIT)
+            else:
+                self.say("No race finished yet, the rating comes at the chequered flag.", CRIT)
+
+    # ------------------------------------------------------------------ ui
+    def _update_ui(self, tel, idx):
+        p = self.profile
+        rt = rb = None
+        if p and p.ref and 0 <= idx < len(p.ref["thr"]):
+            rt, rb = p.ref["thr"][idx], p.ref["brk"][idx]
+        self.trace.append((tel.t, tel.throttle, tel.brake, tel.speed, rt, rb, tel.steer))
+        if idx >= 0 and (not self.map_points or idx - self.map_points[-1][0] >= 3):
+            col = "b" if tel.brake > 0.1 else ("t" if tel.throttle > 0.9 else ("p" if tel.throttle > 0.1 else "c"))
+            self.map_points.append((idx, tel.pos_x, tel.pos_z, col))
+        corner = None
+        if p and p.corners and idx >= 0:
+            for c in p.corners:
+                if c["s0"] <= idx <= c["s1"]:
+                    corner = c
+                    break
+        ui = self.ui
+        ui["speed"] = kmh(tel.speed)
+        ui["gear"] = tel.gear
+        ui["delta"] = tel.delta_best
+        ui["corner"] = corner["id"] if corner else None
+        ui["ref_min"] = None
+        if corner and p.ref:
+            ui["ref_min"] = kmh(min(p.ref["v"][corner["s0"]:corner["s1"] + 1]))
+        ui["fuel_laps"] = self.strategy.fuel_laps(tel)
+        ui["tyre"] = min(tel.tire_wear) if min(tel.tire_wear) > 0 else None
+        ui["lap"] = tel.completed_laps + 1
+        ui["laps_total"] = tel.number_of_laps
+        ui["coaching"] = self.coaching
+        ui["muted"] = self.voice.muted
+
+    def ref_map(self):
+        p = self.profile
+        if not p or not p.ref:
+            return None
+        return p.ref["x"], p.ref["z"]
+
+    def _load_car_names(self):
+        here = os.path.dirname(os.path.abspath(__file__))
+        path = os.path.join(here, "r3e-data.json")
+        names = {}
+        if os.path.exists(path):
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                cars = data.get("cars", {})
+                for k, v in cars.items():
+                    if isinstance(v, dict):
+                        names[str(v.get("Id", k))] = v.get("Name") or v.get("CarName") or str(k)
+            except Exception:
+                pass
+        return names
+
+    def shutdown(self):
+        try:
+            self.voice.shutdown()
+        except Exception:
+            pass
+        self.save_session(final=True)
+        if self.profile:
+            self.profile.save()
+        self.driver.save()

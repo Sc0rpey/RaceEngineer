@@ -1,0 +1,390 @@
+"""
+The learning part.
+
+For every track + layout + car it keeps a profile on disk:
+  * your reference lap (your best valid lap) sampled every 2 metres
+  * the corners, found automatically from where you slow down
+  * statistics for every corner across every lap you drive
+    (average time, consistency, your habits: braking point, minimum speed,
+    throttle pick-up, coasting...)
+  * which pieces of advice actually made you faster in which corner,
+    so the engineer learns what kind of coaching works for you.
+"""
+import json
+import math
+import os
+import re
+import time
+
+BIN = 2.0          # metres per sample in the stored lap profiles
+DATA_VERSION = 1
+
+
+def kmh(ms):
+    return ms * 3.6
+
+
+# ----------------------------------------------------------------------------
+# Current lap recorder
+# ----------------------------------------------------------------------------
+class LapBuffer:
+    CHANNELS = ("v", "thr", "brk", "steer", "t", "gear", "x", "z", "lat", "lon")
+
+    def __init__(self, length_m):
+        self.length = max(length_m, 100.0)
+        self.n = int(self.length / BIN) + 1
+        self.data = {c: [None] * self.n for c in self.CHANNELS}
+        self.events = []          # (bin index, kind)
+        self.max_idx = -1
+        self.started_at_idx = None
+        self.pit = False
+        self.invalid = False
+        self.fuel_start = None
+        self.wear_start = None
+
+    def add(self, tel):
+        idx = int(tel.lap_dist / BIN)
+        if idx < 0 or idx >= self.n:
+            return -1
+        if self.started_at_idx is None:
+            self.started_at_idx = idx
+        d = self.data
+        d["v"][idx] = tel.speed
+        d["thr"][idx] = tel.throttle
+        d["brk"][idx] = tel.brake
+        d["steer"][idx] = tel.steer
+        d["t"][idx] = tel.lap_time_current
+        d["gear"][idx] = tel.gear
+        d["x"][idx] = tel.pos_x
+        d["z"][idx] = tel.pos_z
+        d["lat"][idx] = abs(tel.lat_acc)
+        d["lon"][idx] = abs(tel.long_acc)
+        if idx > self.max_idx:
+            self.max_idx = idx
+        return idx
+
+    def coverage(self):
+        filled = sum(1 for x in self.data["v"] if x is not None)
+        return filled / self.n
+
+    def value(self, ch, idx):
+        """Latest known value at or before idx (for live use)."""
+        arr = self.data[ch]
+        for i in range(idx, max(-1, idx - 30), -1):
+            if arr[i] is not None:
+                return arr[i]
+        return None
+
+    def finalized(self):
+        """Gap-filled copy of the lap (lists of floats)."""
+        out = {}
+        for c in self.CHANNELS:
+            out[c] = fill_gaps(self.data[c])
+        # lap time must increase along the lap
+        t = out["t"]
+        for i in range(1, len(t)):
+            if t[i] < t[i - 1]:
+                t[i] = t[i - 1]
+        return out
+
+
+def fill_gaps(arr):
+    n = len(arr)
+    known = [i for i, v in enumerate(arr) if v is not None]
+    if not known:
+        return [0.0] * n
+    out = list(arr)
+    first, last = known[0], known[-1]
+    for i in range(0, first):
+        out[i] = arr[first]
+    for i in range(last + 1, n):
+        out[i] = arr[last]
+    for a, b in zip(known, known[1:]):
+        if b - a > 1:
+            va, vb = arr[a], arr[b]
+            for i in range(a + 1, b):
+                f = (i - a) / (b - a)
+                out[i] = va + (vb - va) * f
+    return [float(x) for x in out]
+
+
+# ----------------------------------------------------------------------------
+# Corner detection and per-corner metrics
+# ----------------------------------------------------------------------------
+def smooth(arr, w=3):
+    n = len(arr)
+    out = [0.0] * n
+    for i in range(n):
+        lo, hi = max(0, i - w), min(n, i + w + 1)
+        out[i] = sum(arr[lo:hi]) / (hi - lo)
+    return out
+
+
+def detect_corners(lap):
+    """Finds corners in a lap: places where speed has a clear local minimum."""
+    v = smooth(lap["v"], 4)
+    thr, brk = lap["thr"], lap["brk"]
+    n = len(v)
+    W = int(70 / BIN)
+    apexes = []
+    for i in range(W, n - W):
+        if v[i] > v[i - 1] or v[i] > v[i + 1]:
+            continue
+        if v[i] != min(v[i - W:i + W + 1]):
+            continue
+        back = max(0, i - int(350 / BIN))
+        vmax_before = max(v[back:i + 1])
+        drop = vmax_before - v[i]
+        braked = max(brk[back:i + 1]) > 0.1 or min(thr[back:i + 1]) < 0.6
+        if drop >= 2.5 and braked:        # at least ~9 km/h of slowing down
+            if apexes and i - apexes[-1] < int(60 / BIN):
+                if v[i] < v[apexes[-1]]:
+                    apexes[-1] = i
+                continue
+            apexes.append(i)
+    corners = []
+    for k, a in enumerate(apexes):
+        prev_mid = 0 if k == 0 else (apexes[k - 1] + a) // 2
+        next_mid = n - 1 if k == len(apexes) - 1 else (a + apexes[k + 1]) // 2
+        lo = max(prev_mid, a - int(450 / BIN))
+        hi = min(next_mid, a + int(350 / BIN))
+        s0 = max(range(lo, a + 1), key=lambda j: v[j])
+        s1 = max(range(a, hi + 1), key=lambda j: v[j])
+        corners.append({"id": k + 1, "s0": s0, "apex": a, "s1": s1})
+    return corners
+
+
+def corner_metrics(lap, c, events=()):
+    """Describes how one corner was driven. lap = dict of lists (bins)."""
+    s0, s1 = c["s0"], c["s1"]
+    if s1 <= s0 + 3:
+        return None
+    v, thr, brk, steer, t = lap["v"], lap["thr"], lap["brk"], lap["steer"], lap["t"]
+    rng = range(s0, s1 + 1)
+    apex = min(rng, key=lambda j: v[j])
+    m = {
+        "entry_speed": kmh(v[s0]),
+        "min_speed": kmh(v[apex]),
+        "exit_speed": kmh(v[s1]),
+        "apex_m": apex * BIN,
+        "time": t[s1] - t[s0],
+    }
+    bp = next((j for j in range(s0, apex + 1) if brk[j] > 0.10), None)
+    m["brake_point_m"] = bp * BIN if bp is not None else None
+    m["brake_peak"] = max(brk[s0:apex + 1]) if apex >= s0 else 0.0
+    lift = next((j for j in range(s0, apex + 1) if thr[j] < 0.5), None)
+    m["lift_point_m"] = lift * BIN if lift is not None else None
+    on = next((j for j in range(apex, s1 + 1) if thr[j] > 0.3), None)
+    m["throttle_on_m"] = on * BIN if on is not None else None
+    full = next((j for j in range(apex, s1 + 1) if thr[j] > 0.95), None)
+    m["full_throttle_m"] = full * BIN if full is not None else None
+    m["coast_m"] = sum(BIN for j in rng if thr[j] < 0.05 and brk[j] < 0.05 and v[j] > 8)
+    m["trail_m"] = sum(BIN for j in rng if brk[j] > 0.05 and abs(steer[j]) > 0.08)
+    # throttle hesitation: lifting again before reaching full throttle
+    lifts = 0
+    if on is not None:
+        end = full if full is not None else s1
+        peak = thr[on]
+        for j in range(on + 1, end + 1):
+            peak = max(peak, thr[j])
+            if peak - thr[j] > 0.3 and brk[j] < 0.05:
+                lifts += 1
+                peak = thr[j]
+    m["throttle_lifts"] = lifts
+    lat = lap.get("lat")
+    lon = lap.get("lon")
+    if lat:
+        m["apex_lat"] = max(lat[max(s0, apex - 10):min(s1, apex + 10) + 1])
+    else:
+        m["apex_lat"] = None
+    hard = [lon[j] for j in range(s0, apex + 1) if brk[j] > 0.3] if lon else []
+    m["decel_peak"] = max(hard) if hard else None
+    m["lockups"] = sum(1 for (i, k) in events if s0 <= i <= s1 and k.startswith("lock"))
+    m["front_lockups"] = sum(1 for (i, k) in events if s0 <= i <= s1 and k == "lock_front")
+    m["wheelspin"] = sum(1 for (i, k) in events if s0 <= i <= s1 and k == "spin")
+    m["offtrack"] = sum(1 for (i, k) in events if s0 <= i <= s1 and k == "off")
+    return m
+
+
+# ----------------------------------------------------------------------------
+# Persistent profile per track/layout/car
+# ----------------------------------------------------------------------------
+def _slug(s):
+    return re.sub(r"[^A-Za-z0-9]+", "_", s).strip("_")[:40] or "unknown"
+
+
+class TrackProfile:
+    def __init__(self, data_dir, track, layout, car_id, car_name, layout_len):
+        self.path = os.path.join(
+            data_dir, f"{_slug(track)}__{_slug(layout)}__car{car_id}.json")
+        self.d = {
+            "version": DATA_VERSION, "track": track, "layout": layout,
+            "car_id": car_id, "car_name": car_name, "layout_len": layout_len,
+            "laps_valid": 0, "laps_total": 0, "ref": None, "corners": [],
+            "corner_stats": {}, "advice": {}, "lap_times": [],
+            "style": {}, "updated": None,
+        }
+        if os.path.exists(self.path):
+            try:
+                with open(self.path, "r", encoding="utf-8") as f:
+                    loaded = json.load(f)
+                if loaded.get("version") == DATA_VERSION:
+                    self.d.update(loaded)
+            except Exception as e:
+                print(f"[profile] could not read {self.path}: {e}")
+        self._ref_cache = None
+
+    # --- reference lap -------------------------------------------------------
+    @property
+    def ref(self):
+        if self._ref_cache is None and self.d["ref"]:
+            self._ref_cache = self.d["ref"]
+        return self._ref_cache
+
+    @property
+    def ref_time(self):
+        return self.d["ref"]["lap_time"] if self.d["ref"] else None
+
+    @property
+    def corners(self):
+        return self.d["corners"]
+
+    def set_reference(self, lap, lap_time):
+        r = {c: [round(x, 3) for x in lap[c]] for c in LapBuffer.CHANNELS}
+        r["lap_time"] = lap_time
+        r["date"] = time.strftime("%Y-%m-%d %H:%M")
+        self.d["ref"] = r
+        self._ref_cache = r
+        # Corners are re-detected while the profile is young, then frozen so
+        # "Turn 5" always means the same corner for you.
+        if not self.d["corners"] or self.d["laps_valid"] < 5:
+            new = detect_corners(r)
+            if new:
+                old = self.d["corners"]
+                same = len(old) == len(new) and all(abs(a["apex"] - b["apex"]) < 15 for a, b in zip(old, new))
+                if not same:
+                    self.d["corner_stats"] = {}
+                    self.d["advice"] = {}
+                self.d["corners"] = new
+
+    def ref_ref_metrics(self, c):
+        if not self.ref:
+            return None
+        return corner_metrics(self.ref, c)
+
+    # --- learning -------------------------------------------------------------
+    def corner_stat(self, cid):
+        return self.d["corner_stats"].setdefault(str(cid), {
+            "n": 0, "time_mean": 0.0, "time_m2": 0.0, "best": None,
+            "best_metrics": None, "loss_ema": None, "metrics": {}})
+
+    # --- grip model: how much grip / braking this car has, learned from you ---
+    def learn_grip(self, m):
+        g = self.d.setdefault("grip", {"lat": {}, "decel": None})
+        if m.get("apex_lat"):
+            b = str(int(m["min_speed"] // 20))
+            cap = g["lat"].get(b)
+            obs = m["apex_lat"]
+            g["lat"][b] = obs if cap is None else (cap + 0.5 * (obs - cap) if obs > cap else cap * 0.9995)
+        if m.get("decel_peak"):
+            cap = g["decel"]
+            obs = m["decel_peak"]
+            g["decel"] = obs if cap is None else (cap + 0.5 * (obs - cap) if obs > cap else cap * 0.9995)
+
+    def grip_cap(self, min_speed):
+        g = self.d.get("grip")
+        if not g:
+            return None
+        b = int(min_speed // 20)
+        vals = [g["lat"].get(str(k)) for k in (b - 1, b, b + 1)]
+        vals = [v for v in vals if v]
+        return max(vals) if vals else None
+
+    def decel_cap(self):
+        g = self.d.get("grip")
+        return g["decel"] if g else None
+
+    def learn_corner(self, cid, m, loss):
+        st = self.corner_stat(cid)
+        st["n"] += 1
+        n = st["n"]
+        # Welford running mean / variance of corner time
+        delta = m["time"] - st["time_mean"]
+        st["time_mean"] += delta / n
+        st["time_m2"] += delta * (m["time"] - st["time_mean"])
+        if st["best"] is None or m["time"] < st["best"]:
+            st["best"] = m["time"]
+            st["best_metrics"] = dict(m)
+        a = 0.25 if n > 3 else 1.0 / n
+        if loss is not None:
+            st["loss_ema"] = loss if st["loss_ema"] is None else st["loss_ema"] * (1 - a) + loss * a
+        for k, val in m.items():
+            if val is None or isinstance(val, bool):
+                continue
+            old = st["metrics"].get(k)
+            st["metrics"][k] = val if old is None else old * (1 - a) + val * a
+
+    def corner_consistency(self, cid):
+        st = self.corner_stat(cid)
+        if st["n"] < 3:
+            return None
+        return math.sqrt(st["time_m2"] / (st["n"] - 1))
+
+    def advice_score(self, cid, kind):
+        tries, wins = self.d["advice"].get(f"{cid}|{kind}", [0, 0])
+        if tries < 2:
+            return 1.0
+        return (wins + 1) / (tries + 2)      # Laplace-smoothed success rate
+
+    def record_advice_result(self, cid, kind, improved):
+        rec = self.d["advice"].setdefault(f"{cid}|{kind}", [0, 0])
+        rec[0] += 1
+        if improved:
+            rec[1] += 1
+
+    def add_lap_time(self, lt, valid):
+        self.d["laps_total"] += 1
+        if valid:
+            self.d["laps_valid"] += 1
+            self.d["lap_times"] = (self.d["lap_times"] + [round(lt, 3)])[-60:]
+
+    def save(self):
+        self.d["updated"] = time.strftime("%Y-%m-%d %H:%M")
+        tmp = self.path + ".tmp"
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(self.d, f, separators=(",", ":"))
+        os.replace(tmp, self.path)
+
+
+class DriverProfile:
+    """Your driving style across all tracks and cars."""
+
+    def __init__(self, data_dir):
+        self.path = os.path.join(data_dir, "driver_profile.json")
+        self.d = {"laps": 0, "style": {}, "advice_types": {}}
+        if os.path.exists(self.path):
+            try:
+                with open(self.path, "r", encoding="utf-8") as f:
+                    self.d.update(json.load(f))
+            except Exception:
+                pass
+
+    def learn(self, key, value, alpha=0.05):
+        old = self.d["style"].get(key)
+        self.d["style"][key] = value if old is None else old * (1 - alpha) + value * alpha
+
+    def advice_type_result(self, kind, improved):
+        rec = self.d["advice_types"].setdefault(kind, [0, 0])
+        rec[0] += 1
+        if improved:
+            rec[1] += 1
+
+    def advice_type_score(self, kind):
+        tries, wins = self.d["advice_types"].get(kind, [0, 0])
+        return (wins + 1) / (tries + 2)
+
+    def save(self):
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(self.d, f, indent=1)

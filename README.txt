@@ -1,0 +1,172 @@
+RACE ENGINEER for RaceRoom  -  offline, learns from your driving
+=====================================================================
+
+START (that's all)
+1. Unzip this folder anywhere (e.g. Documents\Race Engineer).
+2. Double-click "Race Engineer.exe" (the one with the gold wheel logo).
+   The very first start sets itself up (about a minute, needs internet):
+   it puts its own copy of Python inside this folder - you don't install
+   anything, no admin rights, nothing else on your PC changes. After that
+   it starts straight away, and the voices download once on first use.
+   It also puts a "Race Engineer" shortcut on your desktop - use that from
+   now on. Everything else lives in the "app" folder (no need to open it).
+   Windows may show "Windows protected your PC" the first time, because
+   the starter isn't signed by a big company: click "More info" > "Run anyway".
+3. Fullscreen RaceRoom: in the app click "Copy Steam launch option", then
+   in Steam: right-click RaceRoom > Properties > Launch options > paste.
+   Start the Race Engineer first, then RaceRoom. Done.
+
+The app opens on your second screen, the radio talks in your headset.
+If something doesn't start, the details are in app\data\log.txt.
+
+UPDATES
+Every time you open Race Engineer it checks for a newer version and installs
+it automatically (a few seconds). Your laps, sessions, settings, recorded
+voice and downloaded voices are kept. No internet? It just starts as usual.
+Version number: top left in the app. Switch off: "auto_update": false in
+app\update.json.
+
+VOICES (built into the app - nothing to set up in Windows)
+6 engineers, switch any time with F5 or the Voice button:
+  Max      - male (British)
+  Jack     - male (American), team-radio sound
+  Sophie   - female (British)
+  Mia      - female (American), team-radio sound
+  ARIA     - AI voice
+  My Voice - tuned to YOUR voice: click "Record my voice" in the app and
+             read the text it shows (30 seconds). It matches your pitch
+             and tone and how fast you talk - it's not a perfect clone of
+             your voice.
+Speaking style: all voices use the pace, pauses and lively tone measured
+from your two example recordings (app\style.json). Spotter calls stay short
+and sharp. To switch it off set "speaking_style": false in app\config.json.
+The first time you use a voice, the app downloads it once (engine ~20 MB,
+each voice ~60 MB) into its "voices" folder. After that it works offline.
+While a voice downloads, Windows' own voice fills in for a minute.
+Listen to all of them with app\"Try the voices.bat".
+
+HOTKEYS (work while you're in the game)
+  F9  = status (position, gaps, fuel, tyres, where to find time)
+  F10 = setup advice
+  F8  = corner coaching on / off
+  F7  = session summary
+  F6  = repeat your last race rating
+  F5  = change engineer voice
+  F2  = radio level: Full / Normal / Essentials
+  F3  = spotter on / off
+  F4  = practice mode: next corner (Off > Turn 1 > Turn 2 ... > Off)
+  F11 = mute / unmute
+Wheel buttons: run app\"Find wheel buttons.bat", press a button, then put the
+numbers in app\config.json, e.g.  "status": [0, 5]
+
+RADIO LEVEL (F2 or the Radio button in the app)
+  Full       - everything: tips, lap times, gaps, fuel info, praise
+  Normal     - no small talk, and no driving tips while you're within a
+               second of another car (default)
+  Essentials - only pit calls, flags, penalties, damage, fuel and tyres
+The spotter always stays on, whatever the level.
+
+SPOTTER
+"Car left", "Car right", "Three wide, you're in the middle", "Clear" -
+called the moment a car is alongside you. Works out left and right by
+itself on the first corner. Turn it on/off with the Spotter button in the
+app (or F3).
+
+PLAYING IN FULLSCREEN / STREAMING
+The floating overlay window only shows over the game in Borderless or
+Windowed mode. For fullscreen, the app also serves the overlay as a web
+page on your own PC:  http://localhost:8070/?clear=1
+(the app shows it, with a "Copy overlay link" button)
+
+  ON STREAM (OBS): Sources > + > Browser. Paste the link as URL,
+  width 680, height 300. Place it where you like. Works whatever mode
+  the game is in, and your viewers see your inputs, map and engineer.
+
+  IN THE GAME, FULLSCREEN (optional): RaceRoom can show a web page inside
+  the game. In Steam: right-click RaceRoom > Properties > Launch options:
+     -webdev -webHudUrl=http://localhost:8070/?clear=1&ingame=1
+  Start the Race Engineer first, then the game. The overlay appears
+  bottom-left. Note: as far as I can tell this replaces RaceRoom's own
+  HUD while it's set - remove the launch option to get the normal HUD back.
+
+The radio (voice + spotter) works in every mode anyway.
+
+THE APP (second screen)
+- Live status, buttons for overlay / voice / coaching.
+- Every session in a list. Click one to see: lap-by-lap graph (purple =
+  best lap, dashed = your best before that session), your progress on
+  that track + car across sessions, time lost per corner, race rating,
+  tips, setup ideas and the engineer's summary. Updates live while you drive.
+- COMPARE LAPS tab: pick any two laps (or your all-time best) and see the
+  time gap along the whole lap, speed, throttle and brake on top of each
+  other, with the corners marked - and where you gain or lose time.
+- SETUP NOTES tab: write what you changed in the garage and press Save.
+  After 3 clean laps the engineer tells you over the radio if it made you
+  faster or slower and if the car's balance changed. All notes are kept
+  per track + car with the verdict, so you build your own setup history.
+
+PRACTICE MODE
+Pick a corner in the app (or F4). The engineer then only talks about that
+corner: your time through it every lap, your best, minimum speed and one tip.
+
+TYRE CALL (races)
+At the race start and after a pit stop the engineer tells you the tyres
+are cold, then calls "you're good to push" once they're up to temperature.
+
+LAP COMPARISON (in races)
+After each lap you hear your time, then the last lap of the car ahead and
+the car behind and who was quicker. It waits until the car behind has
+crossed the line too. The times are also shown on the overlay's bottom line.
+
+RACE RATING (after every race)
+At the chequered flag the engineer rates your race out of 100,
+made of five categories worth 20 points each:
+  Pace, Consistency, Racecraft (overtakes, defending, attacking),
+  Clean racing (contacts, off-tracks, track limits, penalties) and
+  Race management (start, positions gained, fuel/tyres) - plus tips on
+  what to improve. Click "Rating" on the overlay to see it, it's also
+  saved in app\data\sessions\ and compared with your recent races.
+  (Battles are measured from gaps: under 1 second ahead = attacking,
+  under 1 second behind = defending.)
+
+THE OVERLAY
+- Green line = throttle, red line = brake (last 8 seconds, live).
+- Dashed dim lines = what you did at the same spot on your best lap.
+  Red line starting left of the dashed one = you braked earlier than your best.
+- Thin white line = speed.
+- Bars on the right = current throttle / brake, yellow bar = steering.
+- Map: your lap coloured by inputs (red brake, green full throttle,
+  yellow part throttle, grey coasting) over your best lap.
+- Top right: delta to your best lap, and the corner you're in (T4 ...)
+  with your best minimum speed there.
+- Drag it by the title bar. Buttons: Status, Setup, Rating, Voice, Coach, Mute, X.
+
+HOW IT LEARNS
+- Per track + layout + car it keeps your best lap, finds the corners
+  automatically (Turn 1, 2, 3... in driving order; the overlay shows the
+  number while you're in the corner) and tracks every pass through every
+  corner: braking point, minimum speed, throttle pick-up, coasting,
+  lock-ups, wheelspin, consistency.
+- It learns how much grip and braking the car really has from your own
+  best moments, and tells you where you leave grip unused
+  ("carry more minimum speed").
+- It remembers which advice actually made you faster in which corner and
+  gives more of that kind, less of the kind that didn't work.
+- The first 1-2 laps on a new track it just learns. Gets better every lap.
+- Everything is saved in the "data" folder. Session reports with all
+  laps, corner losses and setup ideas: app\data\sessions\
+
+SETTINGS (app\config.json, created on first start)
+  voice_preset      Max, Jack, Sophie, Mia or ARIA
+  voice_rate        extra speed, -10 slow ... 10 fast
+  coach_min_loss    seconds lost in a corner before it comments (0.08)
+  coach_gap_s       min seconds between corner tips (7)
+  tyre_wear_pit_level  tyre wear where it calls you in (0.40 = 40%)
+  overlay_opacity   0.3 ... 1.0
+
+NOTES
+- Turn numbers are the engineer's own, not the official corner names.
+- Setup advice is a guide from telemetry patterns; change one thing at a
+  time and drive a few laps. It resets after you visit the garage.
+- Optional: put r3e-data.json (from github.com/sector3studios/
+  r3e-spectator-overlay) in this folder to get real car names.

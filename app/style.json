@@ -1,0 +1,9 @@
+{
+ "source": "2 example recordings (calm, conversational male speakers)",
+ "rate": 4.65,
+ "male_f0": 137,
+ "sentence_silence": 0.5,
+ "noise_scale": 0.72,
+ "noise_w": 0.9,
+ "notes": "rate = syllables per second of speech; pauses ~0.5 s between thoughts; lively melody"
+}
