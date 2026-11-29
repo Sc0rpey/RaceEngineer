@@ -79,6 +79,12 @@ class Dashboard:
                  anchor="w").pack(fill="x", padx=16, pady=(14, 0))
         tk.Label(side, text=f"for RaceRoom   \u00b7   v{getattr(engineer, 'version', '?')}", fg=DIM, bg=SIDE,
                  font=(FONT, 9), anchor="w").pack(fill="x", padx=16)
+        self.l_update = tk.Label(side, text="Checking for updates...", fg=DIM, bg=SIDE, font=(FONT, 8),
+                                 anchor="w", justify="left", wraplength=250, cursor="hand2")
+        self.l_update.pack(fill="x", padx=16)
+        self.l_update.bind("<Button-1>", lambda ev: self._check_updates())
+        self.update_state = None
+        self._check_updates()
 
         live = tk.Frame(side, bg=CARD)
         live.pack(fill="x", padx=12, pady=12)
@@ -287,6 +293,23 @@ class Dashboard:
         self.b_steam.config(text="\u2713  Copied - paste in Steam > Launch options")
         self.root.after(3000, lambda: self.b_steam.config(text="\u29c9  Copy Steam launch option"))
 
+    def _check_updates(self):
+        import updater
+        self.l_update.config(text="Checking for updates...", fg=DIM)
+
+        def work():
+            self.update_state = updater.check_and_update()
+        threading.Thread(target=work, daemon=True).start()
+
+    def _show_update_state(self):
+        if not self.update_state:
+            return
+        state, msg = self.update_state
+        self.update_state = None
+        colors = {"current": DIM, "updated": GOOD, "available": ACC, "error": BAD, "off": DIM}
+        self.l_update.config(text=msg + ("" if state == "updated" else "   (click to check again)"),
+                             fg=colors.get(state, DIM))
+
     def _toggle_overlay(self):
         if not self.overlay:
             return
@@ -370,6 +393,7 @@ class Dashboard:
         self.root.after(500 if self.rec_state == "recording" else 1500, self._tick)
 
     def _live(self):
+        self._show_update_state()
         ui = self.e.ui
         st = ui.get("status", "waiting")
         self.l_status.config(text={"driving": "LIVE - ON TRACK", "garage": "IN GARAGE", "paused": "PAUSED"}

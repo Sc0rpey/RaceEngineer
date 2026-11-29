@@ -2,6 +2,7 @@ RACE ENGINEER for RaceRoom  -  offline, learns from your driving
 =====================================================================
 
 START (that's all)
+Download: https://github.com/Sc0rpey/RaceEngineer/archive/refs/heads/main.zip
 1. Unzip this folder anywhere (e.g. Documents\Race Engineer).
 2. Double-click "Race Engineer.exe" (the one with the gold wheel logo).
    The very first start sets itself up (about a minute, needs internet):
@@ -25,7 +26,8 @@ In the app (left side): separate sliders for the engineer and the spotter,
 
 UPDATES
 Every time you open Race Engineer it checks for a newer version and installs
-it automatically (a few seconds). Your laps, sessions, settings, recorded
+it automatically (a few seconds). The app also checks by itself and shows the
+result under the version number (top left) - click it to check again. Your laps, sessions, settings, recorded
 voice and downloaded voices are kept. No internet? It just starts as usual.
 Version number: top left in the app. Switch off: "auto_update": false in
 app\update.json.

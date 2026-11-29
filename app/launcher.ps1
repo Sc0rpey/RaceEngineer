@@ -76,7 +76,7 @@ function Update-App {
         if (-not $local) { $local = "0.0.0" }
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
         $ProgressPreference = "SilentlyContinue"
-        $raw = "https://raw.githubusercontent.com/$($cfg.repo)/$($cfg.branch)/app/version.txt"
+        $raw = "https://raw.githubusercontent.com/$($cfg.repo)/$($cfg.branch)/app/version.txt?t=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())"
         $remote = (Invoke-WebRequest -Uri $raw -UseBasicParsing -TimeoutSec 5 -ErrorAction Stop).Content.Trim()
         if ([version]$remote -le [version]$local.Trim()) { return }
         if (-not $Quiet) { Write-Host "  Updating Race Engineer $local -> $remote ..." -ForegroundColor Yellow }
