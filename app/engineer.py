@@ -285,6 +285,7 @@ class Engineer:
     def _new_session(self, tel, key):
         if self.profile:
             self.profile.save()
+        self._drop_empty_session()
         self.key = key
         car_name = self.car_names.get(str(tel.car_id), f"car {tel.car_id}")
         self.profile = TrackProfile(self.data_dir, tel.track, tel.layout, tel.car_id,
@@ -313,6 +314,9 @@ class Engineer:
             "corners": len(self.profile.corners), "live": True}
         self.ui["track"] = f"{tel.track} - {tel.layout}"
         self.ui["car"] = car_name
+        # write it straight away, so the app switches to this track + car (and its setup
+        # notes) even before the first lap
+        self.save_session(allow_empty=True)
         p = self.profile
         if p.ref_time:
             msg = (f"Radio check. {tel.track}, {tel.layout}. I know this one. Your best here is "
@@ -326,6 +330,20 @@ class Engineer:
         self.ui["status"] = "garage" if tel.in_garage else "paused"
         if self.inactive_since is None:
             self.inactive_since = time.time()
+        # a new event loaded (other track / car) while you're still in the garage or menus:
+        # wrap up the old session and switch now, not only once you drive out
+        key = (tel.track, tel.layout, tel.car_id)
+        if tel.track and tel.car_id > 0 and tel.layout_len > 100 and key != self.key \
+                and not tel.in_menus:
+            if self.key is not None and self.session_laps and not self.summary_given:
+                self.summary_given = True
+                self.say(self.summary_text(spoken=True), STRAT)
+                self._write_session_report()
+            if self.session and self.session_laps:
+                self.save_session(final=True)
+            self._new_session(tel, key)
+            self.inactive_since = time.time()
+            return
         if (not self.summary_given and self.session_laps and tel.in_garage
                 and time.time() - self.inactive_since > 3):
             self.summary_given = True
@@ -1309,9 +1327,18 @@ class Engineer:
                           "tyre": round(min(tel.tire_wear), 3) if min(tel.tire_wear) > 0 else None})
         self.save_session()
 
-    def save_session(self, final=False):
+    def _drop_empty_session(self):
+        """A session where you never finished a lap isn't kept."""
         s = self.session
-        if not s or not s["laps"]:
+        if s and not s["laps"]:
+            try:
+                os.remove(os.path.join(self.data_dir, "sessions", s["id"] + ".json"))
+            except OSError:
+                pass
+
+    def save_session(self, final=False, allow_empty=False):
+        s = self.session
+        if not s or not (s["laps"] or allow_empty):
             return
         try:
             s["setup"] = [list(r) for r in self.setup.recommendations()]
@@ -1693,6 +1720,7 @@ class Engineer:
         except Exception:
             pass
         self.save_session(final=True)
+        self._drop_empty_session()
         if self.profile:
             self.profile.save()
         self.driver.save()

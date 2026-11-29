@@ -260,6 +260,10 @@ class Scenario:
             self.laps_before_switch = lap
             self.src = GenTrack(self.rnd, self.laps + 2, self.hz, self.size)
             self.src.laps_total = self.laps
+            self.garage_left = int(self.hz * 6)       # new event loads: you sit in the garage first
+        if getattr(self, "garage_left", 0) > 0:
+            self.garage_left -= 1
+            tel.active, tel.in_garage, tel.speed = False, True, 0.0
         if not ({"many_cars", "commands"} & ev) and tel.others and \
                 any(1.5 < math.hypot(x - tel.pos_x, z - tel.pos_z) < 5 for x, z in tel.others):
             self.close_frames += 1
@@ -325,6 +329,8 @@ def run(idx, ui=True):
             t1 = time.perf_counter()
             e.process(tel)
             dt = time.perf_counter() - t1
+            if getattr(sc, "garage_left", 0) == 1 and e.key != (tel.track, tel.layout, tel.car_id):
+                problems.append("still on the old track/car while sitting in the new garage")
             if dt > slowest[0]:
                 slowest[0] = dt
             if dt > 0.030:

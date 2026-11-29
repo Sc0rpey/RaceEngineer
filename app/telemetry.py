@@ -19,6 +19,7 @@ class Telemetry:
     t: float = 0.0                # simulation time (s)
     active: bool = False          # player is driving on track, game not paused
     in_garage: bool = False
+    in_menus: bool = False
     # event
     track: str = ""
     layout: str = ""
@@ -220,6 +221,7 @@ def convert(s, drivers=None):
     p = s.player
     t.t = p.game_simulation_time
     t.in_garage = s.game_player_in_garage == 1
+    t.in_menus = s.game_in_menus == 1
     t.active = (s.game_paused != 1 and s.game_in_menus != 1 and s.game_in_replay != 1
                 and s.control_type == 0 and not t.in_garage and s.lap_distance >= 0)
     t.track = cstr(s.track_name)
