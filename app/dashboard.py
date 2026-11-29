@@ -1380,7 +1380,7 @@ class Dashboard:
                 return
             self.cfg["share_online"] = True
             self.e.cloud_status = "Uploading your best laps..."
-            self.e.cloud_upload()
+            self.e.cloud_upload(force=True)
         else:
             if messagebox.askyesno("Online leaderboard", "Stop sharing and remove your laps from the leaderboard?"):
                 self.cfg["share_online"] = False
@@ -1388,6 +1388,7 @@ class Dashboard:
                 def work():
                     try:
                         self.e.cloud.remove_mine()
+                        self.e.cloud_forget_sync()
                         self.e.cloud_status = "Your laps were removed from the leaderboard"
                     except Exception as ex:
                         self.e.cloud_status = f"Couldn't remove laps: {ex}"[:120]
@@ -1401,7 +1402,8 @@ class Dashboard:
         self.board_title = tk.Label(top, text="", fg=TXT, bg=BG, font=(FONTB, 11), anchor="w")
         self.board_title.pack(side="left")
         for text, cmd in (("\u21bb  Refresh", self._load_board), ("Compare with my best \u2192", self._board_compare),
-                          ("\u25c9  Ghost replay \u2192", lambda: self._board_compare(ghost=True))):
+                          ("\u25c9  Ghost replay \u2192", lambda: self._board_compare(ghost=True)),
+                          ("\u21e7  Re-send my laps", self._resend_laps)):
             tk.Button(top, text=text, command=cmd, bg=CARD, fg=TXT, activebackground=RAISED, activeforeground=TXT,
                       relief="flat", font=(FONT, 9), padx=10, bd=0, cursor="hand2").pack(side="right", padx=(6, 0))
         # you + friends
@@ -1548,6 +1550,13 @@ class Dashboard:
         extra = f"   \u00b7   Not here yet: {', '.join(missing)}" if missing else ""
         self.board_status.config(text=(self.e.cloud_status + "   \u00b7   " if self.e.cloud_status else "")
                                  + "\u25b6 you   \u2605 friend   \u00b7   select a driver > 'Compare with my best'" + extra)
+
+    def _resend_laps(self):
+        if not self.e.cloud_enabled():
+            messagebox.showinfo("Race Engineer", "Switch on 'Online leaderboard' on the left first.")
+            return
+        self.e.cloud_status = "Sending all your best laps again..."
+        self.e.cloud_upload(force=True)
 
     def _board_compare(self, ghost=False):
         self.board_want_ghost = ghost

@@ -44,7 +44,8 @@ class Engineer:
         self.skipped_changes = set()
         self.cloud = Cloud(data_dir)
         self.cloud_status = ""
-        self.driver_name = cfg.get("driver_name") or "Me"
+        self.driver_name = cfg.get("driver_name") or cfg.get("last_player_name") or "Me"
+        self.cloud_next = time.time() + 5          # first leaderboard check shortly after start
         self.notes_after = []
         self.last_balance = {}
         self.car_names = self._load_car_names()
@@ -156,6 +157,11 @@ class Engineer:
 
         if tel.player_name and not self.cfg.get("driver_name"):
             self.driver_name = tel.player_name
+        if tel.player_name and self.cfg.get("last_player_name") != tel.player_name:
+            self.cfg["last_player_name"] = tel.player_name
+        if time.time() > self.cloud_next and self.cloud_enabled():
+            self.cloud_next = time.time() + 600      # (the upload sets the real next time)
+            self.cloud_upload()
         key = (tel.track, tel.layout, tel.car_id)
         if key != self.key or self.buf is None:
             self._new_session(tel, key)
@@ -715,7 +721,7 @@ class Engineer:
         if valid and lap and (old_best is None or lap_time < old_best):
             p.set_reference(lap, lap_time)
             if self.cloud_enabled():
-                self.cloud_upload([os.path.basename(p.path)])
+                self.cloud_upload()
             if old_best is None:
                 self._lap_say(f"Lap time {say_time(lap_time)}. That's our first reference lap, "
                          f"I've found {len(p.corners)} corners. Now let's go faster.", STRAT)
@@ -813,8 +819,8 @@ class Engineer:
             json.dump(lap, f, separators=(",", ":"))
         return lap
 
-    def lap_dict(self, profile_file):
-        if self.profile and os.path.basename(self.profile.path) == profile_file:
+    def lap_dict(self, profile_file, save=True):
+        if save and self.profile and os.path.basename(self.profile.path) == profile_file:
             self.profile.save()
         with open(self._profile_file(profile_file), "r", encoding="utf-8") as f:
             d = json.load(f)
@@ -882,39 +888,88 @@ class Engineer:
     def cloud_enabled(self):
         return bool(self.cfg.get("share_online")) and self.cloud.available
 
-    def cloud_upload(self, profile_files=None, done=None):
-        """Uploads your best laps in the background (only if you switched sharing on)."""
+    def cloud_upload(self, profile_files=None, done=None, force=False):
+        """Makes sure the leaderboard has your best lap on every track + car (only if you switched
+        sharing on). Remembers what got through, so anything that failed (no internet, game
+        closed mid-upload, lap set before you joined...) is simply sent again next time."""
         if not self.cloud_enabled():
             return
         name = self.driver_name
         if not name or name == "Me":
             self.cloud_status = "Drive once so I know your RaceRoom name"
             return
+        if getattr(self, "_cloud_busy", False):
+            self._cloud_again = True
+            return
+        self._cloud_busy, self._cloud_again = True, False
         if self.profile and self.profile.ref_time:
             self.profile.save()
         files = profile_files or [os.path.basename(p) for p in glob.glob(os.path.join(self.data_dir, "*__car*.json"))]
+        state_path = os.path.join(self.data_dir, "cloud_sync.json")
 
         def work():
-            sent = 0
-            for pf in files:
+            try:
                 try:
-                    lap = self.lap_dict(pf)
+                    with open(state_path, "r", encoding="utf-8") as f:
+                        state = json.load(f)
                 except Exception:
-                    continue
+                    state = {}
+                sent = failed = 0
+                problem = None
+                for pf in files:
+                    try:
+                        with open(self._profile_file(pf), "r", encoding="utf-8") as f:
+                            r = (json.load(f).get("ref") or {})
+                    except Exception:
+                        continue
+                    if not r or r.get("provisional") or not r.get("lap_time"):
+                        continue                         # no clean lap here yet
+                    mark = [name, round(float(r["lap_time"]), 3)]
+                    if not force and state.get(pf) == mark:
+                        continue                         # already online
+                    try:
+                        lap = self.lap_dict(pf, save=False)    # (saved before this thread started)
+                        res = self.cloud.submit(name, lap, getattr(self, "version", ""))
+                    except CloudError as ex:
+                        failed += 1
+                        problem = f"Upload failed, I'll retry: {ex}"[:140]
+                        print(f"[cloud] {pf}: {ex}")
+                        if "no connection" in str(ex):
+                            break
+                        continue
+                    except Exception as ex:
+                        print(f"[cloud] {pf}: {ex}")
+                        continue
+                    print(f"[cloud] {lap['track']} / {lap['layout']} {lap['lap_time']:.3f} -> {res}")
+                    if res == "name_taken":
+                        problem = (f"The name '{name}' is already used on the leaderboard by another PC - "
+                                   f"set your own name under Settings")
+                        break
+                    state[pf] = mark
+                    sent += 1
                 try:
-                    res = self.cloud.submit(name, lap, getattr(self, "version", ""))
-                except CloudError as ex:
-                    self.cloud_status = f"Upload failed: {ex}"[:120]
-                    break
-                if res == "name_taken":
-                    self.cloud_status = f"The name '{name}' is already used by someone else"
-                    break
-                sent += 1
-            else:
-                self.cloud_status = f"Online as {name} - {sent} best lap{'s' if sent != 1 else ''} shared"
+                    with open(state_path + ".tmp", "w", encoding="utf-8") as f:
+                        json.dump(state, f)
+                    os.replace(state_path + ".tmp", state_path)
+                except OSError:
+                    pass
+                online = sum(1 for v in state.values() if v and v[0] == name)
+                self.cloud_status = problem or (f"Online as {name} - {online} best lap{'s' if online != 1 else ''} "
+                                                f"on the leaderboard" + (f" ({sent} just sent)" if sent else ""))
+            finally:
+                self._cloud_busy = False
+                self.cloud_next = time.time() + (120 if problem and "retry" in (problem or "") else 600)
             if done:
                 done()
+            if self._cloud_again:
+                self.cloud_upload()
         threading.Thread(target=work, daemon=True).start()
+
+    def cloud_forget_sync(self):
+        try:
+            os.remove(os.path.join(self.data_dir, "cloud_sync.json"))
+        except OSError:
+            pass
 
     def import_lap(self, src_path):
         with open(src_path, "r", encoding="utf-8") as f:
