@@ -18,32 +18,64 @@ function Test-Python($exe) {
     } catch { return $false }
 }
 
-function Find-Python {
-    # 1) our own private copy
-    $own = Join-Path $Runtime "python.exe"
-    if (Test-Python $own) { return $own }
-    # 2) a Python that's already on this PC
+function Write-Log($msg) {
+    try {
+        New-Item -ItemType Directory -Force -Path (Join-Path $Here "data") | Out-Null
+        Add-Content -Path (Join-Path $Here "data\launcher.log") -Value ("{0}  {1}" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $msg)
+    } catch {}
+}
+
+function Get-PythonCandidates {
+    $list = New-Object System.Collections.Generic.List[string]
+    $list.Add((Join-Path $Runtime "python.exe"))
+    # every Python registered in Windows (also ones that aren't on PATH)
+    foreach ($root in @("HKCU:\Software\Python\PythonCore", "HKLM:\Software\Python\PythonCore",
+                        "HKLM:\Software\WOW6432Node\Python\PythonCore")) {
+        if (-not (Test-Path $root)) { continue }
+        Get-ChildItem $root -ErrorAction SilentlyContinue | Sort-Object { try { [version]($_.PSChildName -replace "[^0-9.]", "") } catch { [version]"0.0" } } -Descending | ForEach-Object {
+            $ip = Join-Path $_.PSPath "InstallPath"
+            $props = Get-ItemProperty $ip -ErrorAction SilentlyContinue
+            if ($props) {
+                if ($props.ExecutablePath) { $list.Add($props.ExecutablePath) }
+                elseif ($props."(default)") { $list.Add((Join-Path $props."(default)" "python.exe")) }
+            }
+        }
+    }
+    # usual install folders
+    foreach ($v in @("314", "313", "312", "311", "310")) {
+        $list.Add((Join-Path $env:LOCALAPPDATA "Programs\Python\Python$v\python.exe"))
+        $list.Add((Join-Path $env:ProgramFiles "Python$v\python.exe"))
+    }
+    # whatever "py" / "python" point to
     foreach ($try in @(@("py", "-3"), @("python"))) {
         $c = Get-Command $try[0] -ErrorAction SilentlyContinue
         if (-not $c) { continue }
         $extra = @($try | Select-Object -Skip 1)
-        $exe = $null
-        try { $exe = (& $c.Source @extra -c "import sys; print(sys.executable)" 2>$null | Select-Object -First 1) } catch {}
-        if ($exe -and (Test-Python $exe.Trim())) { return $exe.Trim() }
+        try {
+            $exe = (& $c.Source @extra -c "import sys; print(sys.executable)" 2>$null | Select-Object -First 1)
+            if ($exe) { $list.Add($exe.Trim()) }
+        } catch {}
+    }
+    return $list | Select-Object -Unique
+}
+
+function Find-Python {
+    foreach ($exe in (Get-PythonCandidates)) {
+        if (-not $exe -or -not (Test-Path $exe)) { continue }
+        if (Test-Python $exe) { Write-Log "using $exe"; return $exe }
+        Write-Log "not usable (needs 3.10+ with tkinter): $exe"
     }
     return $null
 }
 
-function Install-Runtime {
-    Write-Host ""
-    Write-Host "  RACE ENGINEER - first start" -ForegroundColor Yellow
-    Write-Host "  Setting up (one time only, about a minute)..."
-    $tmp = Join-Path $env:TEMP "race-engineer-python-$PyVer.exe"
+function Install-Version($ver) {
+    $url = "https://www.python.org/ftp/python/$ver/python-$ver-amd64.exe"
+    $tmp = Join-Path $env:TEMP "race-engineer-python-$ver.exe"
     if (-not (Test-Path $tmp)) {
-        Write-Host "  Downloading Python $PyVer from python.org (~27 MB)..."
+        Write-Host "  Downloading Python $ver from python.org (~27 MB)..."
         $ProgressPreference = "SilentlyContinue"
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-        Invoke-WebRequest -Uri $PyUrl -OutFile "$tmp.part" -UseBasicParsing -ErrorAction Stop
+        Invoke-WebRequest -Uri $url -OutFile "$tmp.part" -UseBasicParsing -ErrorAction Stop
         Move-Item "$tmp.part" $tmp -Force
     }
     $sig = Get-AuthenticodeSignature $tmp
@@ -51,17 +83,30 @@ function Install-Runtime {
         Remove-Item $tmp -Force -ErrorAction SilentlyContinue
         throw "The Python download didn't pass the signature check. Please try again."
     }
-    Write-Host "  Installing into the Race Engineer folder..."
+    $log = Join-Path $Here "data\python_install_$ver.log"
     $instArgs = @("/quiet", "InstallAllUsers=0", "TargetDir=`"$Runtime`"", "Include_launcher=0",
-              "InstallLauncherAllUsers=0", "Include_test=0", "Include_doc=0", "Include_dev=0",
-              "Include_pip=0", "Include_tcltk=1", "Shortcuts=0", "AssociateFiles=0",
-              "PrependPath=0", "CompileAll=0", "SimpleInstall=1")
+                  "InstallLauncherAllUsers=0", "Include_test=0", "Include_doc=0", "Include_dev=0",
+                  "Include_pip=0", "Include_tcltk=1", "Shortcuts=0", "AssociateFiles=0",
+                  "PrependPath=0", "CompileAll=0", "SimpleInstall=1", "/log", "`"$log`"")
+    Write-Host "  Installing Python $ver into the Race Engineer folder..."
     $p = Start-Process -FilePath $tmp -ArgumentList $instArgs -Wait -PassThru
-    if (-not (Test-Python (Join-Path $Runtime "python.exe"))) {
-        throw "Python setup didn't finish (code $($p.ExitCode))."
-    }
+    Write-Log "installer $ver finished with code $($p.ExitCode)"
     Remove-Item $tmp -Force -ErrorAction SilentlyContinue
-    Write-Host "  Done." -ForegroundColor Green
+}
+
+function Install-Runtime {
+    Write-Host ""
+    Write-Host "  RACE ENGINEER - first start" -ForegroundColor Yellow
+    Write-Host "  Setting up (one time only, about a minute)..."
+    New-Item -ItemType Directory -Force -Path (Join-Path $Here "data") | Out-Null
+    foreach ($ver in @($PyVer, "3.12.10")) {
+        try { Install-Version $ver } catch { Write-Log "install $ver failed: $($_.Exception.Message)"; continue }
+        $found = Find-Python
+        if ($found) { Write-Host "  Done." -ForegroundColor Green; return }
+        # same version already on this PC -> the installer only repairs it; try another version
+        Write-Log "no usable Python after installing $ver"
+    }
+    throw "Python setup didn't work. Details are in app\data\launcher.log - please send it to the person who gave you Race Engineer."
 }
 
 function Update-App {
