@@ -15,6 +15,7 @@ import tkinter as tk
 
 import my_voice
 import ghost as ghostlib
+import replay_view
 from learner import label_for
 from tkinter import filedialog, messagebox
 
@@ -754,9 +755,16 @@ class Dashboard:
         btn(bar2, "\u266a  Engineer debrief", self._ghost_debrief)
         self.b_race_ghost = btn(bar2, "Race lap B while driving", self._race_ghost)
         self.gh_ctrl = tk.Frame(bar2, bg=BG)
-        self.b_play = btn(self.gh_ctrl, "\u25b6  Play", self._ghost_play)
+        self.b_play = tk.Button(self.gh_ctrl, text="\u25b6  PLAY REPLAY", command=self._ghost_play, bg=GOOD,
+                                fg="#000", activebackground="#16a34a", activeforeground="#000", relief="flat",
+                                font=(FONTB, 11), padx=18, pady=3, bd=0, cursor="hand2")
+        self.b_play.pack(side="left", padx=(0, 10))
         self.b_speed = btn(self.gh_ctrl, "1x", self._ghost_speed)
         btn(self.gh_ctrl, "\u21ba  Restart", lambda: self._ghost_seek(0.0))
+        self.b_cam = btn(self.gh_ctrl, "Camera: TV", self._ghost_cam)
+        self.b_follow = btn(self.gh_ctrl, "Follow: lap A", self._ghost_follow)
+        btn(self.gh_ctrl, "\u2212", lambda: self._ghost_zoom(1 / 1.35))
+        btn(self.gh_ctrl, "+", lambda: self._ghost_zoom(1.35))
         self.gh_scale = tk.Scale(self.gh_ctrl, from_=0, to=100, orient="horizontal", showvalue=0, length=260,
                                  bg=BG, fg=TXT, troughcolor=CARD, highlightthickness=0, bd=0, sliderrelief="flat",
                                  command=lambda v: self._ghost_seek(float(v), from_scale=True))
@@ -770,6 +778,8 @@ class Dashboard:
         self.c_ghost = tk.Canvas(self.gh_frame, bg=CARD, highlightthickness=0)
         self.c_ghost.pack(side="left", fill="both", expand=True, pady=(6, 0))
         self.c_ghost.bind("<Configure>", lambda ev: self.ghost_mode and self._ghost_static())
+        self.c_ghost.bind("<MouseWheel>", lambda ev: self._ghost_zoom(1.15 if ev.delta > 0 else 1 / 1.15))
+        self.gh_cam, self.gh_zoom, self.gh_follow = "tv", 1.0, "A"
         self.gh_text = tk.Text(self.gh_frame, bg=CARD, fg=TXT, relief="flat", font=(FONT, 10), wrap="word",
                                width=44, padx=12, pady=10, highlightthickness=0, cursor="arrow")
         self.gh_text.pack(side="left", fill="y", padx=(8, 0), pady=(6, 0))
@@ -1004,6 +1014,7 @@ class Dashboard:
         T = self.gh["T"] if self.gh else 0.0
         self.gh = {"A": A, "B": B, "a_mine": a_mine, "b_mine": b_mine, "T": T, "play": False,
                    "speed": self.gh["speed"] if self.gh else 1.0, "map": (mx, mz, mbin),
+                   "road": self._road_line(A, B, (mx, mz, mbin)),
                    "corners": corners, "names": names, "last": None}
         me, other = self._ghost_names()
         lab = lambda cid: label_for(names, cid, False)
@@ -1061,10 +1072,34 @@ class Dashboard:
         j, f = int(i), i - int(i)
         return mx[j] + (mx[j + 1] - mx[j]) * f, mz[j] + (mz[j + 1] - mz[j]) * f
 
+    @staticmethod
+    def _road_line(A, B, fallback):
+        """Middle of the road for the replay camera. We don't know the real track edges,
+        so the road is drawn around the average of both racing lines."""
+        if A.x and B.x and A.n == B.n and A.bin == B.bin:
+            return ([(a + b) / 2 for a, b in zip(A.x, B.x)], [(a + b) / 2 for a, b in zip(A.z, B.z)], A.bin)
+        return fallback
+
+    def _ghost_cam(self):
+        order = ["tv", "heli", "map"]
+        self.gh_cam = order[(order.index(self.gh_cam) + 1) % 3]
+        self.b_cam.config(text={"tv": "Camera: TV", "heli": "Camera: Helicopter", "map": "Camera: Track map"}[self.gh_cam])
+        self._ghost_static()
+        self._ghost_draw()
+
+    def _ghost_follow(self):
+        self.gh_follow = "B" if self.gh_follow == "A" else "A"
+        self.b_follow.config(text=f"Follow: lap {self.gh_follow}")
+        self._ghost_draw()
+
+    def _ghost_zoom(self, f):
+        self.gh_zoom = max(0.2, min(5.0, self.gh_zoom * f))
+        self._ghost_draw()
+
     def _ghost_static(self):
         c = self.c_ghost
         c.delete("all")
-        if not self.gh:
+        if not self.gh or self.gh_cam != "map":
             return
         w, h = max(c.winfo_width(), 300), max(c.winfo_height(), 300)
         mx, mz, mbin = self.gh["map"]
@@ -1117,7 +1152,18 @@ class Dashboard:
         A, B, T = g["A"], g["B"], g["T"]
         me, other = self._ghost_names()
         ia, ib = A.idx_at_time(T), B.idx_at_time(T)
-        tf = g.get("tf")
+        tf = g.get("tf") if self.gh_cam == "map" else None
+        if self.gh_cam != "map":
+            w, h = max(c.winfo_width(), 300), max(c.winfo_height(), 300)
+            replay_view.draw(c, w, h, {
+                "A": A, "B": B, "T": T, "base": g["road"], "corners": g["corners"],
+                "label": lambda cid: label_for(g["names"], cid, True), "names": (me, other),
+                "mode": self.gh_cam, "zoom": self.gh_zoom, "follow": self.gh_follow,
+                "col_a": GOOD, "col_b": ACC})
+            if not (A.x and B.x):
+                c.create_text(w / 2, h - 14, text="One of these laps has no recorded racing line - "
+                              "its car follows the other line.", fill=DIM, font=(FONT, 8), tags="dyn")
+            c.create_rectangle(0, 0, w, 44, fill=BG, width=0, tags="dyn")
         if tf:
             minx, maxz, s, ox, oy = tf
             for gh, fi, col, nm in ((B, ib, ACC, other), (A, ia, GOOD, me)):
@@ -1156,7 +1202,8 @@ class Dashboard:
         if not g:
             return
         g["play"] = False if stop else not g["play"]
-        self.b_play.config(text="⏸  Pause" if g["play"] else "▶  Play")
+        self.b_play.config(text="\u23f8  PAUSE" if g["play"] else "\u25b6  PLAY REPLAY",
+                           bg=ACC if g["play"] else GOOD)
         if g["play"]:
             if g["T"] >= max(g["A"].lap_time, g["B"].lap_time):
                 g["T"] = 0.0

@@ -1101,7 +1101,9 @@ class Engineer:
                              "brk": [round(x, 2) for x in lap["brk"][::step]],
                              "steer": [round(x, 2) for x in lap["steer"][::step]],
                              "t": [round(x, 3) for x in lap["t"][::step]],
-                             "gear": [int(x) for x in lap["gear"][::step]]}
+                             "gear": [int(x) for x in lap["gear"][::step]],
+                             "x": [round(x, 1) for x in lap["x"][::step]],
+                             "z": [round(x, 1) for x in lap["z"][::step]]}
                     os.makedirs(folder, exist_ok=True)
                     with open(path + ".tmp", "w", encoding="utf-8") as f:
                         json.dump(trace, f, separators=(",", ":"))

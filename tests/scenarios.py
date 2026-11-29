@@ -379,6 +379,11 @@ def run(idx, ui=True):
                     app.gh and app.gh.update(T=5.0)
                     app._ghost_tick()
                     app._ghost_speed()
+                    for _ in range(3):
+                        app._ghost_zoom(0.5)
+                        app._ghost_follow()
+                        app._ghost_cam()
+                        app._ghost_seek(app.gh["T"] + 3.0 if app.gh else 0.0)
                     if app.gh and app.gh.get("found"):
                         app._ghost_jump(app.gh["found"][0])
                     app._ghost_seek(1e6)

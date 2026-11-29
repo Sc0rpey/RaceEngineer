@@ -121,10 +121,15 @@ THE APP (second screen)
   telemetry against yours. Switching it off removes your laps again.
   Your name is protected: only your PC can post laps under it.
 - GHOST REPLAY: Leaderboard > pick a driver > "Ghost replay" (or Compare
-  laps > "Ghost replay"). Two cars race on the track map: green = you
-  (lap A), yellow = them (lap B), with the live gap and speeds. Play,
-  pause, 0.5x-4x, or drag the slider. Red parts of the track = where you
-  lose time, green = where you're quicker. The list on the right says
+  laps > "Ghost replay"). Like a replay in the game, seen from above:
+  both cars drive their real racing lines (green = you / lap A, yellow =
+  them / lap B), circles = where each one starts braking, brake lights,
+  throttle/brake bars, live gap and a mini map. Camera: TV (turns with the
+  car), Helicopter (north up) or Track map; "Follow" switches car;
+  +/- or mouse wheel to zoom. Play, pause, 0.5x-4x, or drag the slider.
+  (The road width is drawn approximately - the game doesn't share the real
+  track edges.) In Track map view: red = where you lose time, green =
+  where you're quicker. The list on the right says
   per corner WHY ("Max brakes 12 m later and carries 6 km/h more at the
   apex") and what to try. Click a corner to jump the replay there.
   "Engineer debrief" = the engineer talks you through it on the radio.
