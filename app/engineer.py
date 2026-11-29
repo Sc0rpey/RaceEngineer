@@ -26,6 +26,17 @@ def fmt_time(sec):
     return f"{int(m)}:{s:06.3f}" if m >= 1 else f"{s:.3f}"
 
 
+def _why_text(b):
+    """Readable reason for a lap the app didn't count (when the game didn't invalidate it)."""
+    names = {"pit": "in or out of the pit lane", "missed start": "the app didn't see the start of this lap",
+             "no lap time": "no lap time from the game", "reset": "reset to the pits",
+             "formation lap": "formation lap", "joined": "joined during the lap"}
+    out = []
+    for w in getattr(b, "why", []) or []:
+        out.append(names.get(w, "the app missed part of this lap's data" if w.startswith("data") else w))
+    return ", ".join(out) or None
+
+
 class Engineer:
     def __init__(self, data_dir, voice, cfg):
         self.data_dir = data_dir
@@ -778,11 +789,13 @@ class Engineer:
             why.append("missed start")
         if lap_time is None or lap_time <= 10:
             why.append("no lap time")
-        if tel.session_phase in (1, 2, 3, 4):      # garage, grid walk, formation, countdown
-            why.append(f"phase {tel.session_phase}")
+        if tel.session_type == 2 and tel.session_phase in (1, 2, 3, 4):
+            why.append("formation lap")             # race not started yet (grid / formation / countdown)
+            # (practice and qualifying: RaceRoom's phase isn't reliable there, so it's ignored)
         if cov <= 0.85:
             why.append(f"data {int(cov * 100)}%")
         valid = not why
+        b.why = why
         print(f"[lap] {completed}: {lap_time if lap_time else '--'}  "
               f"{'VALID' if valid else 'not counted: ' + ', '.join(why)}  "
               f"(start bin {b.started_at_idx}, data {cov:.0%}, counted by game: {counted})")
@@ -1322,7 +1335,7 @@ class Engineer:
         s["laps"].append({"n": n, "trace": has_trace, "time": round(lap_time, 3), "valid": bool(valid),
                           "pos": tel.position, "type": st, "corners": dict(b.corner_loss),
                           "corner_times": dict(b.corner_time),
-                          "why": (b.invalid_info or {}).get("text") if not valid else None,
+                          "why": None if valid else ((b.invalid_info or {}).get("text") or _why_text(b)),
                           "fuel": round(tel.fuel_left, 2) if tel.fuel_left >= 0 else None,
                           "tyre": round(min(tel.tire_wear), 3) if min(tel.tire_wear) > 0 else None})
         self.save_session()

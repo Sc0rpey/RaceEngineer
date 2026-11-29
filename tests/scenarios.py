@@ -160,6 +160,8 @@ class Scenario:
         elif "time_race" in ev:
             tel.session_length_format, tel.number_of_laps = 0, -1
             tel.time_remaining = max(0.0, self.laps * 60 - tel.t)
+        if ("practice" in ev or "qualify" in ev) and self.idx % 2 == 0:
+            tel.session_phase = 1 + self.idx % 4      # RaceRoom's phase can be anything in practice
         if "finish_race" not in ev and tel.session_type == 2 and "time_race" not in ev:
             tel.finish_status = 0 if lap < self.laps else tel.finish_status
         # ---- data quirks ----
