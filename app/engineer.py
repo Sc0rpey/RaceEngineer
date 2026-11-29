@@ -17,6 +17,8 @@ from race_rating import RaceRater, spoken, text_block
 from spotter import Spotter
 from cloud import Cloud, CloudError
 import ghost as ghostlib
+import radio_qa
+import stt as sttlib
 
 
 def fmt_time(sec):
@@ -69,6 +71,9 @@ class Engineer:
         self.session_invalid = []
         self.ghost = None                 # a friend's / leaderboard lap you're racing against
         self.ghost_name_key = None
+        self.stt = None                   # voice questions (loaded the first time you ask)
+        self.listening = False
+        self.inputs = None
         self.ghost_report = []
         self.last_event_t = {}
         self.inactive_since = None
@@ -1510,11 +1515,69 @@ class Engineer:
             p = self.voice.next_preset()
             self.ui["voice"] = p[0]
             self.say(p[5], CRIT)
+        elif cmd == "ask":
+            self.ask()
         elif cmd == "rating":
             if self.last_rating:
                 self.say(spoken(self.last_rating), CRIT)
             else:
                 self.say("No race finished yet, the rating comes at the chequered flag.", CRIT)
+
+    # ------------------------------------------------------------------ voice questions
+    def ask_text(self, text):
+        """A question typed in the app (or heard on the radio): the engineer answers out loud."""
+        reply = radio_qa.answer(self, text)
+        self.ui["msg"] = f"You: {text}"
+        self.say(reply, CRIT)
+        return reply
+
+    def ask(self):
+        """Push-to-talk: listen for one question, then answer it."""
+        if self.listening:
+            return
+        if self.stt is None:
+            self.stt = sttlib.STT(os.path.join(self.voice.base_dir, "voices"), log=print)
+        st = self.stt
+        if st.state == "error":
+            self.say("Sorry, voice questions don't work on this PC: " + st.error[:80], CRIT)
+            st.state = "off"
+            return
+        if st.state != "ready":
+            first = not st.installed()
+            st.ensure(on_ready=(lambda: self.say("Radio's set up. Push the button and ask me.", CRIT)) if first else None)
+            if first:
+                self.say("Setting up voice questions, that's a one-time download of about 55 megabytes. "
+                         "I'll tell you when it's ready.", CRIT)
+                return
+            for _ in range(60):                       # already downloaded: loading takes a moment
+                if st.state != "downloading":
+                    break
+                time.sleep(0.05)
+            if st.state != "ready":
+                return
+
+        def work():
+            self.listening = True
+            self.ui["msg"] = "Listening..."
+            try:
+                try:
+                    import winsound
+                    winsound.Beep(880, 90)
+                except Exception:
+                    pass
+                text = st.recognize(sttlib.mic_chunks(6.0), radio_qa.VOCAB)
+            except Exception as ex:
+                print("[voice-in]", ex)
+                self.say("I can't hear you, check your microphone.", CRIT)
+                return
+            finally:
+                self.listening = False
+            print(f"[voice-in] heard: '{text}'")
+            if not text.strip():
+                self.say("Say again, I didn't catch that.", CRIT)
+                return
+            self.ask_text(text)
+        threading.Thread(target=work, daemon=True).start()
 
     # ------------------------------------------------------------------ ui
     def _update_ui(self, tel, idx):

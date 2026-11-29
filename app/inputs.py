@@ -42,27 +42,46 @@ class InputWatcher:
         self.winmm = C.windll.winmm
         threading.Thread(target=self._run, daemon=True).start()
 
+    def learn_button(self, callback):
+        """The next wheel / button-box button you press is passed to callback(device, button)."""
+        self.learn_cb = callback
+
     def _run(self):
-        keys = {}
-        for cmd, key in self.cfg.get("hotkeys", {}).items():
-            if key and key.upper() in VK:
-                keys[cmd] = VK[key.upper()]
-        buttons = {cmd: tuple(v) for cmd, v in self.cfg.get("wheel_buttons", {}).items() if v}
-        prev_keys = {c: False for c in keys}
-        prev_btn = {c: False for c in buttons}
+        prev_keys, prev_btn, prev_raw = {}, {}, {}
         while True:
+            keys = {}
+            for cmd, key in self.cfg.get("hotkeys", {}).items():
+                if key and key.upper() in VK:
+                    keys[cmd] = VK[key.upper()]
+            buttons = {cmd: tuple(v) for cmd, v in self.cfg.get("wheel_buttons", {}).items() if v}
             for cmd, vk in keys.items():
                 down = bool(self.user32.GetAsyncKeyState(vk) & 0x8000)
-                if down and not prev_keys[cmd]:
+                if down and not prev_keys.get(cmd, True):
                     self.on_command(cmd)
                 prev_keys[cmd] = down
             cache = {}
+            learn = getattr(self, "learn_cb", None)
+            if learn:
+                for joy in range(16):
+                    b = _joy_buttons(self.winmm, joy)
+                    if b is None:
+                        continue
+                    pressed = b & ~prev_raw.get(joy, b)
+                    prev_raw[joy] = b
+                    if pressed:
+                        btn = next(i + 1 for i in range(32) if pressed & (1 << i))
+                        self.learn_cb = None
+                        prev_btn.clear()
+                        learn(joy, btn)
+                        break
+            else:
+                prev_raw.clear()
             for cmd, (joy, btn) in buttons.items():
                 if joy not in cache:
                     cache[joy] = _joy_buttons(self.winmm, joy)
                 state = cache[joy]
                 down = state is not None and bool(state & (1 << (btn - 1)))
-                if down and not prev_btn[cmd]:
+                if down and not prev_btn.get(cmd, True):
                     self.on_command(cmd)
                 prev_btn[cmd] = down
             time.sleep(0.03)

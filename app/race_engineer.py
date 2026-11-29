@@ -48,8 +48,10 @@ DEFAULT_CFG = {
     "overlay_opacity": 0.9,
     "overlay_pos": [40, 40],
     "hotkeys": {"status": "F9", "setup": "F10", "coach": "F8", "mute": "F11", "summary": "F7", "rating": "F6", "voice": "F5", "practice": "F4", "spotter": "F3", "chatter": "F2", "vol_up": "NUMPAD+", "vol_down": "NUMPAD-",
-                "overlay_reset": "HOME", "overlay_view": "END", "ingame_toggle": "PAGEUP"},
-    "wheel_buttons": {"status": [], "setup": [], "coach": [], "mute": [], "summary": [], "rating": [], "voice": [], "practice": [], "spotter": [], "chatter": [], "vol_up": [], "vol_down": [], "overlay_reset": [], "overlay_view": [], "ingame_toggle": []},
+                "overlay_reset": "HOME", "overlay_view": "END", "ingame_toggle": "PAGEUP",
+                "ask": "INSERT"},
+    "wheel_buttons": {"status": [], "setup": [], "coach": [], "mute": [], "summary": [], "rating": [], "voice": [], "practice": [], "spotter": [], "chatter": [], "vol_up": [], "vol_down": [], "overlay_reset": [], "overlay_view": [], "ingame_toggle": [], "ask": []},
+    "last_player_name": "",
 }
 
 
@@ -166,7 +168,7 @@ def main():
             return
 
     stop = threading.Event()
-    InputWatcher(cfg, eng.command)
+    eng.inputs = InputWatcher(cfg, eng.command)
     eng.web = None
     if cfg.get("web_overlay", True):
         from web_overlay import WebOverlay

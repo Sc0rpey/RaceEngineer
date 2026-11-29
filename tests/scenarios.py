@@ -362,6 +362,17 @@ def run(idx, ui=True):
                 e.set_ghost(lap)
             except Exception:
                 problems.append("GHOST: " + traceback.format_exc())
+        if n % 401 == 0:
+            q = sc.rnd.choice(["how's my pace", "how can I catch the car in front", "how's the car behind",
+                               "weather forecast", "how much fuel", "how are my tyres", "laps to go",
+                               "where am I losing time", "last lap", "should I box", "setup", "position",
+                               "what's the gap", "best lap", "what can I ask", "mumble"])
+            try:
+                ans = e.ask_text(q)
+                if "don't have that right now" in ans:
+                    problems.append(f"QA failed for '{q}'")
+            except Exception:
+                problems.append("QA: " + traceback.format_exc())
         if "commands" in sc.events and n % 701 == 0:
             try:
                 e.command(sc.rnd.choice(cmds))

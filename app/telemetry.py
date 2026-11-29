@@ -120,6 +120,10 @@ class Telemetry:
     vel_x: float = 0.0
     vel_z: float = 0.0
     others: list = field(default_factory=list)   # (x, z) of other cars on track
+    my_sectors: list = None       # your last lap, per sector (seconds)
+    ahead_sectors: list = None    # car ahead's last lap, per sector
+    behind_sectors: list = None
+    sector_starts: list = None    # where sectors 2 and 3 start (fraction of the lap)
     spot_x: float = None          # your car in the same list as the others (same coordinates)
     spot_z: float = None
 
@@ -307,16 +311,36 @@ def convert(s, drivers=None):
     if mine is not None and (mine.position.x or mine.position.z):
         t.spot_x, t.spot_z = mine.position.x, mine.position.z
     t.others = others
+    # RaceRoom gives sector times as splits (time at the end of each sector) - check against
+    # your own last lap, so the maths is right either way
+    mine_prev = list(s.sector_time_previous_self)
+    cumulative = s.lap_time_previous_self > 0 and mine_prev[2] > 0 and abs(mine_prev[2] - s.lap_time_previous_self) < 0.05
+    t.my_sectors = _sectors(mine_prev, cumulative)
+    ss = s.sector_start_factors
+    if 0 < ss.sector2 < ss.sector3 < 1:
+        t.sector_starts = [ss.sector2, ss.sector3]
     for i in range(n):
         dd = drivers[i]
         if s.position <= 0 or dd.place not in (s.position - 1, s.position + 1):
             continue
-        secs = list(dd.sector_time_previous_self)
-        last = sum(secs) if all(x > 0 for x in secs) else -1.0
+        secs = _sectors(list(dd.sector_time_previous_self), cumulative)
+        last = sum(secs) if secs else -1.0
         name = cstr(dd.driver_info.name)
         if dd.place == s.position - 1:
             t.ahead_name, t.ahead_last, t.ahead_laps = name, last, dd.completed_laps
+            t.ahead_sectors = secs
         else:
             t.behind_name, t.behind_last, t.behind_laps = name, last, dd.completed_laps
+            t.behind_sectors = secs
     t.others_in_pit = sum(1 for dd in drivers if dd.in_pitlane == 1 and dd is not mine)
     return t
+
+
+def _sectors(raw, cumulative):
+    """[s1, s2, s3] in seconds per sector, or None if the lap isn't complete."""
+    if len(raw) != 3 or not all(x > 0 for x in raw):
+        return None
+    if cumulative:
+        out = [raw[0], raw[1] - raw[0], raw[2] - raw[1]]
+        return out if all(x > 0 for x in out) else None
+    return list(raw)

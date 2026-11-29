@@ -63,6 +63,22 @@ HOTKEYS (work while you're in the game)
   Home = overlay back to live telemetry + back on screen
   End  = switch overlay view: live telemetry > setup > race rating
   PgUp = show / hide the in-game overlay (fullscreen launch option)
+  Insert = TALK TO YOUR ENGINEER (push, then ask your question)
+
+ASK YOUR ENGINEER (voice questions)
+  Push Insert (or your own wheel button: app > "Ask your engineer" >
+  "use a wheel button", then press the button), wait for the beep, and ask:
+    "How's my pace?"   "How can I catch the car in front?"
+    "How's the car behind?"   "What's the gap?"   "Weather forecast?"
+    "How much fuel?"   "How are my tyres?"   "How many laps to go?"
+    "Where am I losing time?"   "Last lap?"   "Should I box?"
+    "Any setup ideas?"   "What can I ask?"
+  For the car ahead it tells you the gap, whether you're catching him and
+  in how many laps, which sector he's quicker / slower in, which corner to
+  work on, and where to pass.
+  The first time downloads offline speech recognition (about 55 MB, from
+  the Vosk project). Everything runs on your PC - English questions only.
+  You can also type a question in the "Ask your engineer" box in the app.
   F3  = spotter on / off
   F4  = practice mode: next corner (Off > Turn 1 > Turn 2 ... > Off)
   F11 = mute / unmute

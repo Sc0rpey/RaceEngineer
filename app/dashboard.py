@@ -99,6 +99,26 @@ class Dashboard:
                                justify="left")
         self.l_live.pack(fill="x", padx=10, pady=(4, 8))
 
+        # ask your engineer: type, or push the radio button and talk
+        ask = tk.Frame(side, bg=CARD)
+        ask.pack(fill="x", padx=12, pady=(0, 10))
+        tk.Label(ask, text="ASK YOUR ENGINEER", fg=DIM, bg=CARD, font=(FONTB, 8), anchor="w").pack(fill="x", padx=10, pady=(8, 2))
+        row = tk.Frame(ask, bg=CARD)
+        row.pack(fill="x", padx=10)
+        self.ask_var = tk.StringVar(value="")
+        ent = tk.Entry(row, textvariable=self.ask_var, bg=BG, fg=TXT, insertbackground=TXT, relief="flat",
+                       font=(FONT, 9))
+        ent.pack(side="left", fill="x", expand=True, ipady=4)
+        ent.bind("<Return>", lambda ev: self._ask())
+        tk.Button(row, text="Ask", command=self._ask, bg=ACC, fg="#000", relief="flat", bd=0, padx=10,
+                  font=(FONTB, 9), cursor="hand2").pack(side="left", padx=(6, 0))
+        self.l_answer = tk.Label(ask, text="e.g. \"how's my pace?\", \"how can I catch the car ahead?\"",
+                                 fg=DIM, bg=CARD, font=(FONT, 8), anchor="w", justify="left", wraplength=250)
+        self.l_answer.pack(fill="x", padx=10, pady=(4, 0))
+        self.b_radio = tk.Button(ask, text="", command=self._learn_radio_button, bg=CARD, fg=TXT, relief="flat",
+                                 bd=0, anchor="w", font=(FONT, 8), cursor="hand2", activebackground=RAISED)
+        self.b_radio.pack(fill="x", padx=6, pady=(2, 8))
+
         btns = tk.Frame(side, bg=SIDE)
         btns.pack(fill="x", padx=12)
         self.b_overlay = self._button(btns, "Overlay: ON", self._toggle_overlay)
@@ -465,6 +485,7 @@ class Dashboard:
                                 "\n\n(If your name is wrong, set it under Settings.)")
             self._load_board()
         self.b_chat.config(text=f"\u25d0  Radio level: {self.e.chatter}")
+        self.b_radio.config(text=self._radio_label())
         for key, sc in getattr(self, "vol_scales", {}).items():
             want = int(self.cfg.get(key, 100))
             try:
@@ -488,6 +509,38 @@ class Dashboard:
             for cid in ids:
                 menu.add_command(label=self.e.cn(cid), command=lambda c=cid: self._set_focus(c))
         self.focus_var.set(self.e.cn(self.e.focus) if self.e.focus else "Off")
+
+    def _ask(self):
+        q = self.ask_var.get().strip()
+        if not q:
+            return
+        self.ask_var.set("")
+        self.l_answer.config(text=self.e.ask_text(q), fg=TXT)
+
+    def _learn_radio_button(self):
+        inp = getattr(self.e, "inputs", None)
+        if inp is None or not hasattr(inp, "learn_button"):
+            messagebox.showinfo("Race Engineer", "Wheel buttons only work on Windows.")
+            return
+        self.radio_learning = True
+
+        def got(joy, btn):
+            self.cfg.setdefault("wheel_buttons", {})["ask"] = [joy, btn]
+            self.radio_learning = False
+            self.e.say("Got it. Push that button and ask me anything.", 3)
+        inp.learn_button(got)
+
+    def _radio_label(self):
+        if getattr(self, "radio_learning", False):
+            return "\u25c9  Press the wheel button you want for the radio..."
+        wb = (self.cfg.get("wheel_buttons") or {}).get("ask")
+        key = (self.cfg.get("hotkeys") or {}).get("ask") or "-"
+        st = getattr(self.e, "stt", None)
+        extra = "   (listening...)" if getattr(self.e, "listening", False) else (
+            "   (setting up...)" if st is not None and st.state == "downloading" else "")
+        if wb:
+            return f"\u266a  Talk: wheel button {wb[1]} or {key} key{extra}  \u00b7  change"
+        return f"\u266a  Talk: press {key}, then ask{extra}  \u00b7  use a wheel button"
 
     def _set_focus(self, cid):
         self.e.set_focus(cid)
