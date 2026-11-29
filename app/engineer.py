@@ -159,7 +159,7 @@ class Engineer:
         if self.last_completed is not None and tel.completed_laps > self.last_completed:
             self.pending_lap = (self.buf, tel.t, tel.completed_laps, self.last_completed)
             self.buf = self._new_buffer(tel)
-        elif prev and tel.lap_dist + 200 < prev.lap_dist and tel.completed_laps == self.last_completed:
+        elif prev and 0 <= tel.lap_dist and tel.lap_dist + 200 < prev.lap_dist and tel.completed_laps == self.last_completed:
             # jumped back (reset to pits / restart) -> this lap doesn't count
             self.buf = self._new_buffer(tel)
             self.buf.invalid = True
@@ -1023,6 +1023,9 @@ class Engineer:
                 return
             nxt = corners[0] if self.focus is None else next((c for c in corners if c > self.focus), None)
             self.set_focus(nxt)
+        elif cmd == "ingame_toggle":
+            self.cfg["ingame_visible"] = not self.cfg.get("ingame_visible", True)
+            self.ui["msg"] = "In-game overlay " + ("on" if self.cfg["ingame_visible"] else "hidden")
         elif cmd == "overlay_reset":
             self.ui["overlay_cmd"] = "reset"
             self.ui["msg"] = "Overlay back to live telemetry."

@@ -66,6 +66,34 @@ function fit() {
 }
 window.addEventListener("resize", fit); fit();
 
+// in-game overlay: position / size / show-hide come live from the app
+let lastLayout = "";
+function layout(g) {
+  if (!P.get("ingame") || !g) return;
+  const key = JSON.stringify(g);
+  if (key === lastLayout) return;
+  lastLayout = key;
+  const ov = document.getElementById("ov");
+  ov.style.display = g.visible ? "block" : "none";
+  const m = 24, s = g.scale || 1;
+  ov.style.left = ov.style.right = ov.style.top = ov.style.bottom = "auto";
+  const pos = g.pos || "bottom-left";
+  const v = pos.startsWith("top") ? "top" : "bottom";
+  let origin;
+  if (pos.endsWith("center")) {
+    ov.style.left = "50%";
+    ov.style[v] = m + "px";
+    ov.style.transform = `translateX(-50%) scale(${s})`;
+    origin = "50% " + (v === "top" ? "0" : "100%");
+  } else {
+    const h = pos.endsWith("right") ? "right" : "left";
+    ov.style[h] = m + "px"; ov.style[v] = m + "px";
+    ov.style.transform = `scale(${s})`;
+    origin = (h === "left" ? "0" : "100%") + " " + (v === "top" ? "0" : "100%");
+  }
+  ov.style.transformOrigin = origin;
+}
+
 function poly(pts, color, width, dash) {
   if (pts.length < 2) return;
   X.beginPath(); X.setLineDash(dash || []); X.strokeStyle = color; X.lineWidth = width;
@@ -168,6 +196,7 @@ async function poll() {
   try {
     const r = await fetch("/state", {cache: "no-store"});
     S = await r.json();
+    layout(S.ingame);
     document.getElementById("wait").textContent = "";
     if (S.ref_key !== refKey) {
       refKey = S.ref_key;
@@ -216,7 +245,10 @@ class WebOverlay:
             voice = f"{e.voice.preset_name()} · {e.chatter}"
         except Exception:
             voice = ""
-        return {"ui": ui, "trace": trace, "map": [[round(x, 1), round(z, 1), c] for _, x, z, c in mp],
+        c = self.e.cfg
+        ingame = {"visible": bool(c.get("ingame_visible", True)), "pos": c.get("ingame_pos", "bottom-left"),
+                  "scale": float(c.get("ingame_scale", 1.0))}
+        return {"ingame": ingame, "ui": ui, "trace": trace, "map": [[round(x, 1), round(z, 1), c] for _, x, z, c in mp],
                 "ref_key": ref_key, "voice": voice}
 
     def _ref(self):

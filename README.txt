@@ -62,6 +62,7 @@ HOTKEYS (work while you're in the game)
   Numpad + / -  = engineer volume up / down (10% steps)
   Home = overlay back to live telemetry + back on screen
   End  = switch overlay view: live telemetry > setup > race rating
+  PgUp = show / hide the in-game overlay (fullscreen launch option)
   F3  = spotter on / off
   F4  = practice mode: next corner (Off > Turn 1 > Turn 2 ... > Off)
   F11 = mute / unmute
@@ -95,7 +96,10 @@ page on your own PC:  http://localhost:8070/?clear=1
   the game. In Steam: right-click RaceRoom > Properties > Launch options:
      -webdev -webHudUrl=http://localhost:8070/?clear=1&ingame=1
   Start the Race Engineer first, then the game. The overlay appears
-  bottom-left. Note: as far as I can tell this replaces RaceRoom's own
+  bottom-left INSIDE the game - it can't be dragged or closed like a window.
+  Control it from the app's left side: "In-game overlay" on/off (or PgUp),
+  position (6 spots) and size. If you use this, switch the floating overlay
+  off in the app so you don't see it twice. Note: as far as I can tell this replaces RaceRoom's own
   HUD while it's set - remove the launch option to get the normal HUD back.
 
 The radio (voice + spotter) works in every mode anyway.
@@ -109,9 +113,10 @@ THE APP (second screen)
 - COMPARE LAPS tab: pick any two laps (or your all-time best) and see the
   time gap along the whole lap, speed, throttle and brake on top of each
   other, with the corners marked - and where you gain or lose time.
-- LEADERBOARD tab: everyone's best lap per track, layout and car. Switch on
-  "Online leaderboard" on the left to join with your RaceRoom name (off by
-  default; it asks first). Your best laps upload automatically, including
+- LEADERBOARD tab: everyone's best lap per track, layout and car.
+  "Join with my RaceRoom name" puts you on it (off by default; it asks
+  first). Add friends by their RaceRoom name and switch to "friends only"
+  to see just you and them (you = arrow, friends = star). Your best laps upload automatically, including
   each new personal best. Pick a driver > "Compare with my best" to see their
   telemetry against yours. Switching it off removes your laps again.
   Your name is protected: only your PC can post laps under it.

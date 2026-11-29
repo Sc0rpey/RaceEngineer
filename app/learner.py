@@ -64,8 +64,18 @@ class LapBuffer:
         return idx
 
     def coverage(self):
-        filled = sum(1 for x in self.data["v"] if x is not None)
-        return filled / self.n
+        """Share of the lap we have data for. Small gaps (< 20 m, e.g. a fast car or a
+        stutter between two readings) are filled in smoothly, so they count as covered."""
+        v = self.data["v"]
+        covered, gap = 0, 0
+        max_gap = int(20 / BIN)
+        for x in v:
+            if x is None:
+                gap += 1
+            else:
+                covered += 1 + (gap if gap <= max_gap else 0)
+                gap = 0
+        return covered / self.n
 
     def value(self, ch, idx):
         """Latest known value at or before idx (for live use)."""
@@ -152,7 +162,44 @@ def detect_corners(lap):
     kap = smooth(kap, 6)
     v, thr, brk = smooth(lap["v"], 3), lap["thr"], lap["brk"]
 
-    K_ON = 1 / 320.0
+    turns = []
+    # tight corners first; on flowing tracks with few of them, also count long sweepers
+    for K_ON, min_turn in ((1 / 320.0, 15), (1 / 550.0, 25), (1 / 900.0, 30)):
+        turns = _find_turns(kap, n, K_ON, min_turn)
+        if len(turns) >= 3:
+            break
+
+    corners = []
+    for idx, (a0, a1, sgn) in enumerate(turns):
+        prev_end = turns[idx - 1][1] if idx else 0
+        next_start = turns[idx + 1][0] if idx + 1 < len(turns) else n - 1
+        back = max(prev_end, a0 - int(450 / BIN))
+        braked = max(brk[back:a1 + 1]) > 0.1
+        near = max(prev_end, a0 - int(150 / BIN))
+        lifted = min(thr[near:a1 + 1]) < 0.6
+        lo, hi = max(0, a0 - 10), min(n - 1, a1 + 10)
+        if braked or lifted:
+            apex = min(range(lo, hi + 1), key=lambda j: v[j])
+            s0 = max(range(min(back, apex), apex + 1), key=lambda j: v[j])
+        else:
+            apex = max(range(a0, a1 + 1), key=lambda j: abs(kap[j]))
+            s0 = max(prev_end, a0 - int(50 / BIN))
+        fwd = min(next_start, a1 + int(300 / BIN))
+        if apex >= n - 5:                      # corner right on the line: can't measure it as one piece
+            continue
+        lo1 = max(apex + 3, a1)
+        hi1 = min(n - 1, max(lo1 + 1, fwd))
+        s1 = max(range(lo1, hi1 + 1), key=lambda j: v[j])
+        if s1 <= s0 + 3 or not (s0 <= apex < s1):
+            continue
+        corners.append({"id": len(corners) + 1, "s0": s0, "apex": apex, "s1": s1,
+                        "dir": "left" if sgn > 0 else "right",
+                        "flat": not braked and not lifted,
+                        "angle": round(math.degrees(abs(sum(kap[a0:a1 + 1]) * BIN)))})
+    return corners
+
+
+def _find_turns(kap, n, K_ON, min_turn_deg):
     segs = []                                   # [start, end, sign]
     i = 0
     while i < n:
@@ -175,35 +222,9 @@ def detect_corners(lap):
     for s0, s1, sgn in merged:
         dth = abs(sum(kap[s0:s1 + 1]) * BIN)
         peak = max(abs(q) for q in kap[s0:s1 + 1])
-        if dth >= math.radians(15) and (peak >= 1 / 260.0 or dth >= math.radians(35)):
+        if dth >= math.radians(min_turn_deg) and (peak >= K_ON * 1.23 or dth >= math.radians(35)):
             turns.append((s0, s1, sgn))
-
-    corners = []
-    for idx, (a0, a1, sgn) in enumerate(turns):
-        prev_end = turns[idx - 1][1] if idx else 0
-        next_start = turns[idx + 1][0] if idx + 1 < len(turns) else n - 1
-        back = max(prev_end, a0 - int(450 / BIN))
-        braked = max(brk[back:a1 + 1]) > 0.1
-        near = max(prev_end, a0 - int(150 / BIN))
-        lifted = min(thr[near:a1 + 1]) < 0.6
-        lo, hi = max(0, a0 - 10), min(n - 1, a1 + 10)
-        if braked or lifted:
-            apex = min(range(lo, hi + 1), key=lambda j: v[j])
-            s0 = max(range(back, apex + 1), key=lambda j: v[j])
-        else:
-            apex = max(range(a0, a1 + 1), key=lambda j: abs(kap[j]))
-            s0 = max(prev_end, a0 - int(50 / BIN))
-        fwd = min(next_start, a1 + int(300 / BIN))
-        lo1 = min(n - 2, max(apex + 3, a1))
-        hi1 = min(n - 1, max(lo1 + 1, fwd))
-        s1 = max(range(lo1, hi1 + 1), key=lambda j: v[j])
-        if s1 <= s0 + 3:
-            continue
-        corners.append({"id": len(corners) + 1, "s0": s0, "apex": apex, "s1": s1,
-                        "dir": "left" if sgn > 0 else "right",
-                        "flat": not braked and not lifted,
-                        "angle": round(math.degrees(abs(sum(kap[a0:a1 + 1]) * BIN)))})
-    return corners
+    return turns
 
 
 def _detect_by_speed(lap):

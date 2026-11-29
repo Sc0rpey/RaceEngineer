@@ -236,6 +236,6 @@ class DemoSource:
             for a in self.corners:
                 e = self.err[a]
                 e["deficit"] = max(0.0, e["deficit"] + random.uniform(-0.01, 0.012))
-            self.lock_corner = random.choice(self.corners) if random.random() < 0.35 else None
+            self.lock_corner = random.choice(self.corners) if (self.corners and random.random() < 0.35) else None
             self.profile = self._lap_profile()
         return tel

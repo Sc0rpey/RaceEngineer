@@ -135,6 +135,12 @@ class Dashboard:
         self.b_web.pack_configure(padx=12)
         self.b_steam = self._button(side, "\u29c9  Copy Steam launch option", self._copy_steam)
         self.b_steam.pack_configure(padx=12)
+        self.b_ingame = self._button(side, "In-game overlay", lambda: self.e.command("ingame_toggle"))
+        self.b_ingame.pack_configure(padx=12)
+        self.b_ingame_pos = self._button(side, "", self._cycle_ingame_pos)
+        self.b_ingame_pos.pack_configure(padx=12)
+        self.b_ingame_size = self._button(side, "", self._cycle_ingame_size)
+        self.b_ingame_size.pack_configure(padx=12)
 
         tk.Label(side, text="PRACTICE MODE", fg=DIM, bg=SIDE, font=(FONT, 8, "bold"),
                  anchor="w").pack(fill="x", padx=16, pady=(14, 2))
@@ -284,6 +290,22 @@ class Dashboard:
     def _set_volume(self, key, val):
         self.e.voice.set_volume(int(float(val)), spotter=(key == "spotter_volume"))
 
+    POSITIONS = ["bottom-left", "bottom-center", "bottom-right", "top-left", "top-center", "top-right"]
+
+    def _cycle_ingame_pos(self):
+        cur = self.cfg.get("ingame_pos", "bottom-left")
+        i = self.POSITIONS.index(cur) if cur in self.POSITIONS else 0
+        self.cfg["ingame_pos"] = self.POSITIONS[(i + 1) % len(self.POSITIONS)]
+        self.cfg["ingame_visible"] = True
+        self._live()
+
+    def _cycle_ingame_size(self):
+        sizes = [0.7, 0.85, 1.0, 1.2, 1.4]
+        cur = float(self.cfg.get("ingame_scale", 1.0))
+        nxt = next((s for s in sizes if s > cur + 0.01), sizes[0])
+        self.cfg["ingame_scale"] = nxt
+        self._live()
+
     def _copy_steam(self):
         w = getattr(self.e, "web", None)
         if not w:
@@ -424,7 +446,12 @@ class Dashboard:
             self._toggle_style(self.b_overlay, "In-game overlay", self.overlay.visible)
         self._toggle_style(self.b_coach, "Corner coaching", self.e.coaching)
         self._toggle_style(self.b_spot, "Spotter", self.e.spotter.enabled)
+        self._toggle_style(self.b_ingame, "In-game overlay (PgUp)", self.cfg.get("ingame_visible", True))
+        self.b_ingame_pos.config(text="\u2316  In-game position: " + self.cfg.get("ingame_pos", "bottom-left").replace("-", " "))
+        self.b_ingame_size.config(text=f"\u2922  In-game size: {int(float(self.cfg.get('ingame_scale', 1.0)) * 100)}%")
         self._toggle_style(self.b_cloud, "Online leaderboard", self.e.cloud_enabled())
+        if getattr(self, "tab", "") == "board":
+            self._refresh_people()
         self.b_chat.config(text=f"\u25d0  Radio level: {self.e.chatter}")
         for key, sc in getattr(self, "vol_scales", {}).items():
             want = int(self.cfg.get(key, 100))
@@ -935,9 +962,41 @@ class Dashboard:
         for text, cmd in (("\u21bb  Refresh", self._load_board), ("Compare with my best \u2192", self._board_compare)):
             tk.Button(top, text=text, command=cmd, bg=CARD, fg=TXT, activebackground=RAISED, activeforeground=TXT,
                       relief="flat", font=(FONT, 9), padx=10, bd=0, cursor="hand2").pack(side="right", padx=(6, 0))
+        # you + friends
+        who = tk.Frame(t, bg=CARD)
+        who.pack(fill="x", pady=(4, 4))
+        tk.Frame(who, bg=ACC, width=3).pack(side="left", fill="y")
+        inner = tk.Frame(who, bg=CARD)
+        inner.pack(side="left", fill="x", expand=True, padx=10, pady=8)
+        r1 = tk.Frame(inner, bg=CARD)
+        r1.pack(fill="x")
+        self.me_label = tk.Label(r1, text="", fg=TXT, bg=CARD, font=(FONT, 10), anchor="w")
+        self.me_label.pack(side="left")
+        self.b_join = tk.Button(r1, text="", command=self._toggle_cloud, bg=ACC, fg="#000", relief="flat",
+                                font=(FONTB, 9), padx=12, bd=0, cursor="hand2")
+        self.b_join.pack(side="left", padx=10)
+        r2 = tk.Frame(inner, bg=CARD)
+        r2.pack(fill="x", pady=(8, 0))
+        tk.Label(r2, text="Friends (RaceRoom names):", fg=DIM, bg=CARD, font=(FONT, 9)).pack(side="left")
+        self.friend_entry = tk.Entry(r2, bg=RAISED, fg=TXT, insertbackground=TXT, relief="flat", font=(FONT, 10), width=18)
+        self.friend_entry.pack(side="left", padx=6)
+        self.friend_entry.bind("<Return>", lambda ev: self._add_friend())
+        tk.Button(r2, text="+ Add friend", command=self._add_friend, bg=RAISED, fg=TXT, relief="flat",
+                  font=(FONT, 9), padx=10, bd=0, cursor="hand2").pack(side="left")
+        tk.Button(r2, text="Remove selected", command=self._remove_friend, bg=RAISED, fg=TXT, relief="flat",
+                  font=(FONT, 9), padx=10, bd=0, cursor="hand2").pack(side="left", padx=6)
+        self.friends_label = tk.Label(inner, text="", fg=TXT, bg=CARD, font=(FONT, 9), anchor="w", justify="left",
+                                      wraplength=850)
+        self.friends_label.pack(fill="x", pady=(6, 0))
+        r3 = tk.Frame(t, bg=BG)
+        r3.pack(fill="x")
+        self.board_filter = "all"
+        self.b_filter = tk.Button(r3, text="", command=self._toggle_filter, bg=CARD, fg=TXT, relief="flat",
+                                  font=(FONT, 9), padx=10, bd=0, cursor="hand2")
+        self.b_filter.pack(side="left")
         self.board_status = tk.Label(t, text="", fg=DIM, bg=BG, font=(FONT, 9), anchor="w", justify="left",
                                      wraplength=900)
-        self.board_status.pack(fill="x")
+        self.board_status.pack(fill="x", pady=(4, 0))
         self.board_list = tk.Listbox(t, bg=CARD, fg=TXT, selectbackground=ACC, selectforeground="#000",
                                      relief="flat", highlightthickness=0, font=("Consolas", 11), activestyle="none")
         self.board_list.pack(fill="both", expand=True, pady=6)
@@ -945,7 +1004,57 @@ class Dashboard:
         self.board_rows = []
         self.board_result = None
 
+    def _friends(self):
+        return [f for f in self.cfg.get("friends", []) if isinstance(f, str)]
+
+    def _add_friend(self):
+        name = self.friend_entry.get().strip()
+        if not name or len(name) > 40:
+            return
+        fr = self._friends()
+        if name.lower() not in [f.lower() for f in fr]:
+            fr.append(name)
+            self.cfg["friends"] = fr
+        self.friend_entry.delete(0, "end")
+        self._refresh_people()
+        self._load_board()
+
+    def _remove_friend(self):
+        sel = self.board_list.curselection()
+        name = None
+        if sel and sel[0] < len(self.board_rows):
+            name = self.board_rows[sel[0]]["driver"]
+        if not name:
+            name = self.friend_entry.get().strip()
+        fr = [f for f in self._friends() if name is None or f.lower() != name.lower()]
+        if name and len(fr) != len(self._friends()):
+            self.cfg["friends"] = fr
+            self._refresh_people()
+            self._load_board()
+        else:
+            messagebox.showinfo("Race Engineer", "Select a friend in the list (or type the name) to remove them.")
+
+    def _toggle_filter(self):
+        self.board_filter = "friends" if self.board_filter == "all" else "all"
+        self._refresh_people()
+        self._load_board()
+
+    def _refresh_people(self):
+        name = self.e.driver_name if self.e.driver_name != "Me" else None
+        joined = self.e.cloud_enabled()
+        if name:
+            self.me_label.config(text=f"You:  {name}" + ("   \u2713 on the leaderboard" if joined else "   (not on the leaderboard)"))
+        else:
+            self.me_label.config(text="You:  drive once in RaceRoom so I know your name")
+        self.b_join.config(text="Leave" if joined else "Join with my RaceRoom name")
+        fr = self._friends()
+        self.friends_label.config(text=("\u2605 " + "    \u2605 ".join(fr)) if fr else
+                                  "No friends added yet - type their RaceRoom name exactly as it shows in the game.")
+        self.b_filter.config(text="Showing: everyone  (click for friends only)" if self.board_filter == "all"
+                             else "Showing: you + friends  (click for everyone)")
+
     def _load_board(self):
+        self._refresh_people()
         d = self._load(self.selected) if self.selected else None
         if not d:
             return
@@ -979,16 +1088,24 @@ class Dashboard:
         if not rows:
             self.board_status.config(text="Nobody has shared a lap here yet - be the first.")
             return
-        best = rows[0]["lap_time"]
         me = self.e.driver_name
+        friends = {f.lower() for f in self._friends()}
+        if self.board_filter == "friends":
+            rows = [r for r in rows if r["driver"] == me or r["driver"].lower() in friends]
+            if not rows:
+                self.board_status.config(text="None of your friends has shared a lap here yet.")
+                return
+        best = rows[0]["lap_time"]
         for i, r in enumerate(rows):
             gap = "" if i == 0 else f"+{r['lap_time'] - best:.3f}"
             car = (r.get("car") or f"car {r.get('car_id')}")[:22]
-            mark = "\u25b6" if r["driver"] == me else " "
+            mark = "\u25b6" if r["driver"] == me else ("\u2605" if r["driver"].lower() in friends else " ")
             self.board_list.insert("end", f"{mark}{i + 1:>3}  {r['driver'][:20]:<20}  {fmt(r['lap_time']):>9}  {gap:>8}   {car}")
             self.board_rows.append(r)
+        missing = [f for f in self._friends() if f.lower() not in {r["driver"].lower() for r in rows}]
+        extra = f"   \u00b7   Not here yet: {', '.join(missing)}" if missing else ""
         self.board_status.config(text=(self.e.cloud_status + "   \u00b7   " if self.e.cloud_status else "")
-                                 + "Select a driver and click 'Compare with my best' (or double-click).")
+                                 + "\u25b6 you   \u2605 friend   \u00b7   select a driver > 'Compare with my best'" + extra)
 
     def _board_compare(self):
         sel = self.board_list.curselection()

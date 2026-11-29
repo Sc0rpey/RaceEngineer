@@ -21,7 +21,8 @@ from voice import Voice  # noqa: E402
 from inputs import InputWatcher, find_buttons  # noqa: E402
 
 DEFAULT_CFG = {
-    "share_online": False,            # online leaderboard: share your best laps (switch in the app)
+    "share_online": False,
+    "friends": [],                    # RaceRoom names of your friends (Leaderboard tab)            # online leaderboard: share your best laps (switch in the app)
     "driver_name": "",                # your name on shared laps (empty = your RaceRoom name)
     "voice_preset": "Max",            # Max, Jack (male) | Sophie, Mia (female) | ARIA (AI) | My Voice  - F5 cycles
     "speaking_style": True,           # pace, pauses and tone learned from your example recordings (style.json)
@@ -41,11 +42,14 @@ DEFAULT_CFG = {
     "overlay": True,
     "web_overlay": True,              # overlay as a web page: OBS browser source / RaceRoom fullscreen
     "web_overlay_port": 8070,
+    "ingame_visible": True,           # in-game overlay (Steam launch option): shown or hidden
+    "ingame_pos": "bottom-left",      # bottom-left/-center/-right, top-left/-center/-right
+    "ingame_scale": 1.0,
     "overlay_opacity": 0.9,
     "overlay_pos": [40, 40],
     "hotkeys": {"status": "F9", "setup": "F10", "coach": "F8", "mute": "F11", "summary": "F7", "rating": "F6", "voice": "F5", "practice": "F4", "spotter": "F3", "chatter": "F2", "vol_up": "NUMPAD+", "vol_down": "NUMPAD-",
-                "overlay_reset": "HOME", "overlay_view": "END"},
-    "wheel_buttons": {"status": [], "setup": [], "coach": [], "mute": [], "summary": [], "rating": [], "voice": [], "practice": [], "spotter": [], "chatter": [], "vol_up": [], "vol_down": [], "overlay_reset": [], "overlay_view": []},
+                "overlay_reset": "HOME", "overlay_view": "END", "ingame_toggle": "PAGEUP"},
+    "wheel_buttons": {"status": [], "setup": [], "coach": [], "mute": [], "summary": [], "rating": [], "voice": [], "practice": [], "spotter": [], "chatter": [], "vol_up": [], "vol_down": [], "overlay_reset": [], "overlay_view": [], "ingame_toggle": []},
 }
 
 
