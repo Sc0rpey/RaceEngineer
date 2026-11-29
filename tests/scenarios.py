@@ -111,6 +111,8 @@ class Scenario:
         # RaceRoom doesn't always update the lap counter and lap distance in the same frame:
         # 0 = same frame, 1 = distance resets first, 2 = lap counted first (distance still at the end)
         self.line_mode = idx % 3
+        self.coord_mode = idx % 2 == 1
+        self.close_frames = 0
         self.line_lag = rnd.randint(1, 4)
         self._true_cl = None
         self._old_cl = None
@@ -258,6 +260,14 @@ class Scenario:
             self.laps_before_switch = lap
             self.src = GenTrack(self.rnd, self.laps + 2, self.hz, self.size)
             self.src.laps_total = self.laps
+        if not ({"many_cars", "commands"} & ev) and tel.others and \
+                any(1.5 < math.hypot(x - tel.pos_x, z - tel.pos_z) < 5 for x, z in tel.others):
+            self.close_frames += 1
+        if self.coord_mode:
+            # like online RaceRoom: the car list may use other coordinates than the player data
+            tel.spot_x, tel.spot_z = tel.pos_x + 500.0, -tel.pos_z + 300.0
+            tel.others = [(x + 500.0, -z + 300.0) for x, z in tel.others]
+            tel.pos_x += 37.0
         return tel
 
 
@@ -454,6 +464,9 @@ def run(idx, ui=True):
     if minutes >= 3 and per_min > limit_pm and "practice_focus" not in sc.events:
         problems.append(f"too chatty: {per_min:.1f} engineer messages per minute")
     spots = len([1 for p, t in said if p == 4])
+    if sc.close_frames > sc.hz * 1.5 and e.spotter.enabled and not any(
+            t.startswith(("Car left", "Car right", "Three wide")) for p, t in said if p == 4):
+        problems.append(f"spotter silent with cars alongside (coords mode {sc.coord_mode})")
     if spots / km > 6:
         problems.append(f"spotter too busy: {spots / km:.1f} calls per km")
     shutil.rmtree(tmp, ignore_errors=True)

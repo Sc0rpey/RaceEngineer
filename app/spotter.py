@@ -29,6 +29,9 @@ class Spotter:
         self.since_called = {}
         self.cand, self.cand_since = (False, False), 0.0
         self.last_call = -1e9
+        self.last_pos = None
+        self.last_f = None
+        self.diag_t = -1e9
 
     def _calibrate(self, tel, f):
         """Learn which side is left from how the car turns vs. its sideways force (+X = left)."""
@@ -44,17 +47,35 @@ class Spotter:
             if self.left or self.right:
                 self.left = self.right = False
             return
-        v = math.hypot(tel.vel_x, tel.vel_z)
-        if v < 1:
-            return
-        f = (tel.vel_x / v, tel.vel_z / v)
+        # your position from the same car list as everyone else (same coordinates), and your
+        # direction from how that position moves - so it works whatever RaceRoom's axes are
+        px, pz = (tel.spot_x, tel.spot_z) if tel.spot_x is not None else (tel.pos_x, tel.pos_z)
+        f = None
+        if self.last_pos is not None:
+            mx, mz = px - self.last_pos[0], pz - self.last_pos[1]
+            d = math.hypot(mx, mz)
+            if 0.4 < d < 60:
+                f = (mx / d, mz / d)
+                self.last_pos = (px, pz)
+                self.last_f = f
+            elif d >= 60:
+                self.last_pos = (px, pz)
+            else:
+                f = self.last_f
+        else:
+            self.last_pos = (px, pz)
+        if f is None:
+            v = math.hypot(tel.vel_x, tel.vel_z)
+            if v < 1:
+                return
+            f = (tel.vel_x / v, tel.vel_z / v)
         self._calibrate(tel, f)
         sgn = 1 if self.votes >= 0 else -1
         left_vec = (-f[1] * sgn, f[0] * sgn)
 
         left = right = False
         for (x, z) in tel.others:
-            dx, dz = x - tel.pos_x, z - tel.pos_z
+            dx, dz = x - px, z - pz
             if dx * dx + dz * dz > 400:          # further than 20 m
                 continue
             lon = dx * f[0] + dz * f[1]
@@ -66,6 +87,11 @@ class Spotter:
                     right = True
 
         t = tel.t
+        if tel.others and t - self.diag_t > 60:
+            self.diag_t = t
+            near = min(math.hypot(x - px, z - pz) for x, z in tel.others)
+            print(f"[spotter] {len(tel.others)} cars, nearest {near:.0f} m, "
+                  f"own pos from {'car list' if tel.spot_x is not None else 'player data'}")
         # debounce: a car must be alongside for a moment before it's called (no flicker in packs)
         if (left, right) != self.cand:
             self.cand, self.cand_since = (left, right), t

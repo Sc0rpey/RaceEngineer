@@ -156,7 +156,7 @@ def smooth(arr, w=3):
     return out
 
 
-CORNER_ALGO = 2
+CORNER_ALGO = 3
 
 
 def label_for(names, cid, short=False):
@@ -189,8 +189,9 @@ def detect_corners(lap):
     v, thr, brk = smooth(lap["v"], 3), lap["thr"], lap["brk"]
 
     turns = []
-    # tight corners first; on flowing tracks with few of them, also count long sweepers
-    for K_ON, min_turn in ((1 / 320.0, 15), (1 / 550.0, 25), (1 / 900.0, 30)):
+    # everywhere you have to turn the wheel is a corner: tight ones, flat-out kinks and
+    # sweepers (>= ~10 degrees). Wobbling on a straight isn't (it turns back too soon).
+    for K_ON, min_turn in ((1 / 650.0, 10), (1 / 900.0, 20)):
         turns = _find_turns(kap, n, K_ON, min_turn)
         if len(turns) >= 3 and max(t[1] - t[0] for t in turns) < n * 0.35:
             break
@@ -377,10 +378,20 @@ class TrackProfile:
         if self.d.get("ref") and self.d.get("corner_algo") != CORNER_ALGO:
             new = detect_corners(self.d["ref"])        # older version: find flat-out corners too
             if new:
+                # keep the names you gave corners: move each to the new corner at the same spot
+                old_c = {str(c["id"]): c for c in self.d.get("corners", [])}
+                names = {}
+                for cid, nm in (self.d.get("corner_names") or {}).items():
+                    oc = old_c.get(str(cid))
+                    if not oc:
+                        continue
+                    best = min(new, key=lambda c: abs(c["apex"] - oc["apex"]))
+                    if abs(best["apex"] - oc["apex"]) * BIN < 80 and str(best["id"]) not in names:
+                        names[str(best["id"])] = nm
                 self.d["corners"] = new
                 self.d["corner_stats"] = {}
                 self.d["advice"] = {}
-                self.d["corner_names"] = {}
+                self.d["corner_names"] = names
             self.d["corner_algo"] = CORNER_ALGO
 
     # --- reference lap -------------------------------------------------------

@@ -6,7 +6,7 @@ import ctypes as C
 import sys
 from dataclasses import dataclass, field
 
-from r3e_shared import R3EShared, R3E_SHARED_MEMORY_NAME, R3E_VERSION_MAJOR, cstr
+from r3e_shared import R3EShared, DriverData, NUM_DRIVERS_MAX, R3E_SHARED_MEMORY_NAME, R3E_VERSION_MAJOR, cstr
 
 
 def _four(v=0.0):
@@ -120,6 +120,8 @@ class Telemetry:
     vel_x: float = 0.0
     vel_z: float = 0.0
     others: list = field(default_factory=list)   # (x, z) of other cars on track
+    spot_x: float = None          # your car in the same list as the others (same coordinates)
+    spot_z: float = None
 
 
 class R3EReader:
@@ -164,7 +166,8 @@ class R3EReader:
         mbi = self.MBI()
         self.k32.VirtualQuery(addr, C.byref(mbi), C.sizeof(mbi))
         self.handle, self.addr = h, addr
-        self.view_size = min(self.size, int(mbi.RegionSize) or self.size)
+        self.region = int(mbi.RegionSize) or self.size
+        self.view_size = min(self.size, self.region)
         return True
 
     def close(self):
@@ -184,10 +187,31 @@ class R3EReader:
             print(f"[warning] RaceRoom shared memory version {s.version_major}.{s.version_minor}, "
                   f"expected {R3E_VERSION_MAJOR}.x - some values may be wrong")
             self.warned_version = True
-        return convert(s)
+        return convert(s, self._drivers(s))
+
+    def _drivers(self, s):
+        """The other cars, read where the GAME says they are (offset + size per car) - so a
+        newer/older RaceRoom with a different record size can't scramble their positions."""
+        n = max(0, min(s.num_cars, NUM_DRIVERS_MAX))
+        off, size = s.all_drivers_offset, s.driver_data_size
+        ours_off, ours_size = R3EShared.all_drivers_data_1.offset, C.sizeof(DriverData)
+        if off <= 0 or size <= 0 or (off == ours_off and size == ours_size):
+            return None                                    # our layout matches: use it as is
+        if not getattr(self, "warned_layout", False):
+            print(f"[telemetry] car list at {off} x {size} bytes (expected {ours_off} x {ours_size}) - adapting")
+            self.warned_layout = True
+        out = []
+        for i in range(n):
+            start = off + i * size
+            if start + min(size, ours_size) > self.region:
+                break
+            d = DriverData()
+            C.memmove(C.addressof(d), self.addr + start, min(size, ours_size))
+            out.append(d)
+        return out
 
 
-def convert(s):
+def convert(s, drivers=None):
     t = Telemetry()
     p = s.player
     t.t = p.game_simulation_time
@@ -263,17 +287,28 @@ def convert(s):
     t.player_name = cstr(s.player_name)
     t.incident_points = s.incident_points
     t.best_leader_class = s.lap_time_best_leader_class
-    n = max(0, min(s.num_cars, len(s.all_drivers_data_1)))
+    if drivers is None:
+        n = max(0, min(s.num_cars, len(s.all_drivers_data_1)))
+        drivers = [s.all_drivers_data_1[i] for i in range(n)]
+    n = len(drivers)
     me = s.vehicle_info.slot_id
     t.vel_x, t.vel_z = p.velocity.x, p.velocity.z
     others = []
-    for i in range(n):
-        dd = s.all_drivers_data_1[i]
-        if dd.driver_info.slot_id != me and dd.in_pitlane != 1 and dd.place != s.position:
+    mine = None
+    for dd in drivers:                         # find yourself: by slot, else by your place
+        if me >= 0 and dd.driver_info.slot_id == me:
+            mine = dd
+            break
+    if mine is None and s.position > 0:
+        mine = next((dd for dd in drivers if dd.place == s.position), None)
+    for dd in drivers:
+        if dd is not mine and dd.in_pitlane != 1:
             others.append((dd.position.x, dd.position.z))
+    if mine is not None and (mine.position.x or mine.position.z):
+        t.spot_x, t.spot_z = mine.position.x, mine.position.z
     t.others = others
     for i in range(n):
-        dd = s.all_drivers_data_1[i]
+        dd = drivers[i]
         if s.position <= 0 or dd.place not in (s.position - 1, s.position + 1):
             continue
         secs = list(dd.sector_time_previous_self)
@@ -283,7 +318,5 @@ def convert(s):
             t.ahead_name, t.ahead_last, t.ahead_laps = name, last, dd.completed_laps
         else:
             t.behind_name, t.behind_last, t.behind_laps = name, last, dd.completed_laps
-    t.others_in_pit = sum(1 for i in range(n)
-                          if s.all_drivers_data_1[i].in_pitlane == 1
-                          and s.all_drivers_data_1[i].place != s.position)
+    t.others_in_pit = sum(1 for dd in drivers if dd.in_pitlane == 1 and dd is not mine)
     return t
