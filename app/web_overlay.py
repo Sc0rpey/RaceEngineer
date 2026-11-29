@@ -176,6 +176,8 @@ function drawMap() {
     X.beginPath(); X.arc(q[0], q[1], 6, 0, 7); X.strokeStyle = "#f5b301"; X.lineWidth = 2; X.stroke();
     X.beginPath(); X.arc(q[0], q[1], 3, 0, 7); X.fillStyle = "#e8edf2"; X.fill();
   }
+  const g = S.ui.ghost_xy;
+  if (g) { const q = Pt(g[0], g[1]); X.beginPath(); X.arc(q[0], q[1], 5, 0, 7); X.fillStyle = "#a78bfa"; X.fill(); }
 }
 
 function info() {
@@ -185,6 +187,7 @@ function info() {
   if (u.fuel_laps != null) parts.push(`FUEL ${u.fuel_laps.toFixed(1)} laps`);
   if (u.tyre != null) parts.push(`TYRES ${Math.round(u.tyre * 100)}%`);
   if (u.cmp) parts.push(u.cmp);
+  if (u.ghost_name && u.ghost_gap != null) parts.push(`VS ${u.ghost_name.toUpperCase().slice(0, 12)} ${u.ghost_gap >= 0 ? "+" : ""}${u.ghost_gap.toFixed(2)}`);
   document.getElementById("info").innerHTML = parts.map(p => `<b>${p}</b>`).join("");
   document.getElementById("msg").textContent = u.msg || "";
   document.getElementById("track").textContent = u.track ? `${u.track}  ·  ${u.car || ""}` : "waiting for RaceRoom";
@@ -237,7 +240,8 @@ class WebOverlay:
         except RuntimeError:
             mp = []
         keys = ("msg", "status", "track", "car", "speed", "gear", "delta", "corner", "corner_label", "ref_min",
-                "fuel_laps", "tyre", "lap", "laps_total", "cmp", "coaching", "muted")
+                "fuel_laps", "tyre", "lap", "laps_total", "cmp", "coaching", "muted",
+                "ghost_name", "ghost_gap", "ghost_xy")
         ui = {k: e.ui.get(k) for k in keys}
         p = e.profile
         ref_key = f"{p.path}|{p.ref_time}" if (p and p.ref_time) else None

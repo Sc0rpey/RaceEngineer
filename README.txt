@@ -120,6 +120,18 @@ THE APP (second screen)
   each new personal best. Pick a driver > "Compare with my best" to see their
   telemetry against yours. Switching it off removes your laps again.
   Your name is protected: only your PC can post laps under it.
+- GHOST REPLAY: Leaderboard > pick a driver > "Ghost replay" (or Compare
+  laps > "Ghost replay"). Two cars race on the track map: green = you
+  (lap A), yellow = them (lap B), with the live gap and speeds. Play,
+  pause, 0.5x-4x, or drag the slider. Red parts of the track = where you
+  lose time, green = where you're quicker. The list on the right says
+  per corner WHY ("Max brakes 12 m later and carries 6 km/h more at the
+  apex") and what to try. Click a corner to jump the replay there.
+  "Engineer debrief" = the engineer talks you through it on the radio.
+- RACE A GHOST WHILE DRIVING: "Race lap B while driving" - a purple dot
+  on the overlay map is their car, "VS name +0.42" is your gap to them,
+  and after every lap the engineer tells you where you lost time to them
+  and what to do. Click the button again to stop.
 - CORNERS tab: every corner the engineer found, braking AND flat-out ones
   (green), in driving order. Type the real corner number (e.g. 5) or a
   name (e.g. Bus Stop) once per track - the radio, overlay and graphs then

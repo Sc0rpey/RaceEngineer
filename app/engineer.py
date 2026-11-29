@@ -16,6 +16,7 @@ from strategy import Strategy, say_time, tenths, CRIT, STRAT, COACH, CHAT
 from race_rating import RaceRater, spoken, text_block
 from spotter import Spotter
 from cloud import Cloud, CloudError
+import ghost as ghostlib
 
 
 def fmt_time(sec):
@@ -65,6 +66,9 @@ class Engineer:
         self.session_laps = []
         self.session_corner_loss = {}
         self.session_invalid = []
+        self.ghost = None                 # a friend's / leaderboard lap you're racing against
+        self.ghost_name_key = None
+        self.ghost_report = []
         self.last_event_t = {}
         self.inactive_since = None
         self.summary_given = True
@@ -102,7 +106,7 @@ class Engineer:
         if level == "Essentials":
             return key in self.ESSENTIAL_KEYS or (key or "").startswith("dmg_")
         # Normal: no small talk, and no driving tips while you're fighting with a car
-        if prio == CHAT and key not in ("laptime", "lapcmp", "gaps", "invalid"):
+        if prio == CHAT and key not in ("laptime", "lapcmp", "gaps", "invalid", "ghost"):
             return False
         if prio == COACH and close and not self.focus:
             return False
@@ -751,7 +755,9 @@ class Engineer:
                                   f"Give me a clean one for a proper reference.", CHAT, "laptime", 5)
         self._flush_learning(b, final=True)
 
-        self._record_lap(tel, b, lap_time, valid)
+        if lap and not b.pit:
+            self._ghost_lap(lap, lap_time)
+        self._record_lap(tel, b, lap_time, valid, lap)
         if valid:
             self._check_setup_note(lap_time)
         new_best = valid and (old_best is None or lap_time < old_best)
@@ -822,6 +828,55 @@ class Engineer:
                "steer": r["steer"][::2], "t": r["t"][::2], "gear": r["gear"][::2],
                "x": [round(v, 1) for v in r["x"][::2]], "z": [round(v, 1) for v in r["z"][::2]]}
         return lap
+
+    # ------------------------------------------------------------------ ghost
+    def set_ghost(self, lap):
+        """Race against someone's lap (shared-lap dict) - None switches it off."""
+        if not lap:
+            self.ghost = None
+            self.ui["ghost_name"] = None
+            return None
+        self.ghost = ghostlib.Ghost(lap, str(lap.get("driver") or "Ghost")[:30], lap.get("lap_time"))
+        self.ghost_report = []
+        if self.ghost_active():
+            self.say(f"Okay, racing {self.ghost.name}'s {say_time(self.ghost.lap_time)} now. "
+                     f"I'll tell you where you lose time to them.", STRAT)
+        return self.ghost
+
+    def ghost_active(self):
+        g, p = self.ghost, self.profile
+        return bool(g and p and (g.track, g.layout) == (p.d.get("track"), p.d.get("layout")))
+
+    def _ghost_lap(self, lap, lap_time):
+        if not self.ghost_active() or not self.profile.corners:
+            return
+        g = self.ghost
+        mine = ghostlib.Ghost({"bin": BIN, "v": [x * 3.6 for x in lap["v"]], "thr": lap["thr"],
+                               "brk": lap["brk"], "t": lap["t"]}, "You", lap_time)
+        found = ghostlib.analyse(mine, g, self.profile.corners, label=lambda cid: self.cn(cid))
+        self.ghost_report = ghostlib.summary(found, mine, g, "You", g.name)
+        self.ui["ghost_report"] = self.ghost_report
+        diff = lap_time - g.lap_time
+        if diff <= 0:
+            self._ghost_say(f"That beats {g.name}'s lap by {tenths(-diff)}!")
+            return
+        worst = next((f for f in found if f["total"] > 0.05), None)
+        text = f"Against {g.name}, {tenths(diff)} down."
+        if worst:
+            text += f" Most of it in {worst['label']}, {tenths(worst['total'])}."
+            why = ghostlib.reason_sentence(worst, g.name).replace(" m ", " metres ").replace("km/h", "k p h")
+            if why:
+                text += f" {why} Next time: {ghostlib.advice(worst, g.name)}."
+        self._ghost_say(text)
+
+    def _ghost_say(self, text):
+        # one radio call: tacked onto the lap time message when there is one
+        q = self._lap_msgs_queue
+        if q:
+            q[-1] = (q[-1][0] + " " + text, q[-1][1], q[-1][2])
+            self._lap_msgs.append(text)
+        else:
+            self._lap_say(text, CHAT, "ghost", 5)
 
     # ------------------------------------------------------------------ online leaderboard
     def cloud_enabled(self):
@@ -1021,7 +1076,7 @@ class Engineer:
     # ------------------------------------------------------------------ session file (for the app)
     SESSION_NAMES = {0: "Practice", 1: "Qualifying", 2: "Race", 3: "Warmup"}
 
-    def _record_lap(self, tel, b, lap_time, valid):
+    def _record_lap(self, tel, b, lap_time, valid, lap=None):
         s = self.session
         if not s:
             return
@@ -1034,11 +1089,11 @@ class Engineer:
             folder = os.path.join(self.data_dir, "sessions", s["id"])
             path = os.path.join(folder, f"lap_{n}.json")
 
-            def build_and_write(b=b, folder=folder, path=path):
+            def build_and_write(b=b, folder=folder, path=path, ready=lap):
                 # the finished lap's buffer isn't touched any more, so this can run in the
                 # background and the driving isn't held up on long tracks
                 try:
-                    lap = b.finalized()
+                    lap = ready or b.finalized()
                     step = 2                      # every 4 metres
                     trace = {"bin": BIN * step,
                              "v": [round(x * 3.6, 1) for x in lap["v"][::step]],
@@ -1351,6 +1406,15 @@ class Engineer:
         ui["laps_total"] = tel.number_of_laps
         ui["coaching"] = self.coaching
         ui["muted"] = self.voice.muted
+        g = self.ghost if self.ghost_active() else None
+        ui["ghost_name"] = g.name if g else None
+        ui["ghost_xy"] = ui["ghost_gap"] = None
+        if g and idx >= 0 and tel.lap_time_current > 0 and self.buf.started_at_idx is not None \
+                and self.buf.started_at_idx < 25:
+            gi = g.idx_at_time(tel.lap_time_current)
+            if g.x and g.z:
+                ui["ghost_xy"] = (g.value_at(g.x, gi), g.value_at(g.z, gi))
+            ui["ghost_gap"] = round(tel.lap_time_current - g.time_at_dist(idx * BIN), 2)
 
     def ref_map(self):
         p = self.profile

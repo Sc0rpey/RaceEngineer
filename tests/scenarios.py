@@ -295,6 +295,7 @@ def run(idx, ui=True):
     cmds = ["status", "setup", "practice", "coach", "voice", "chatter", "vol_up", "vol_down", "overlay_view",
             "overlay_reset", "summary", "rating", "spotter", "mute", "mute"]
     n = 0
+    ghost_set = [False]
     slowest = [0.0]
     slow_count = [0]
     finished_at = 0
@@ -339,6 +340,18 @@ def run(idx, ui=True):
                     fn()
                 except Exception:
                     problems.append(f"UI {name}: " + traceback.format_exc())
+        if not ghost_set[0] and e.profile and e.profile.ref_time and n % 97 == 0:
+            # a friend's lap (2% quicker, brakes later) to race as a ghost
+            try:
+                ghost_set[0] = True
+                lap = e.lap_dict(os.path.basename(e.profile.path))
+                lap["driver"] = "Speedy"
+                lap["t"] = [x * 0.98 for x in lap["t"]]
+                lap["lap_time"] *= 0.98
+                e.import_lap_data(lap)
+                e.set_ghost(lap)
+            except Exception:
+                problems.append("GHOST: " + traceback.format_exc())
         if "commands" in sc.events and n % 701 == 0:
             try:
                 e.command(sc.rnd.choice(cmds))
@@ -348,12 +361,31 @@ def run(idx, ui=True):
             finished_at = finished_at or n
             if n - finished_at > sc.hz * 3:          # a few seconds more so the last lap is saved
                 break
+    driving_said = len(said)                 # (messages from the app's buttons below don't count as chatter)
     if ui:
         for tab in ("cmp", "board", "corners", "notes", "over"):
             try:
                 app._show_tab(tab)
                 if tab == "cmp":
                     app._draw_compare()
+                    app.cmp_key = None
+                    if e.session and e.session.get("laps"):
+                        app._refresh_compare_choices(e.session)
+                    fr = next((k for k, v in app.cmp_choices.items() if v[0] == "friend"), None)
+                    if fr:
+                        app.cmp_b.set(fr)
+                    app._toggle_ghost()
+                    app._ghost_play()
+                    app.gh and app.gh.update(T=5.0)
+                    app._ghost_tick()
+                    app._ghost_speed()
+                    if app.gh and app.gh.get("found"):
+                        app._ghost_jump(app.gh["found"][0])
+                    app._ghost_seek(1e6)
+                    app._ghost_debrief()
+                    app._race_ghost()
+                    app._race_ghost()
+                    app._toggle_ghost()
             except Exception:
                 problems.append(f"UI tab {tab}: " + traceback.format_exc())
     try:
@@ -413,7 +445,7 @@ def run(idx, ui=True):
     km = max(1.0, (sc.src.lap + sc.laps_before_switch + 1) * sc.src.L / 1000)
     minutes = sc.reads / sc.hz / 60                       # whole session, across track switches
     limit_pm = {"Full": 6.5, "Normal": 5.0, "Essentials": 2.5}[cfg["chatter"]]
-    per_min = len([1 for p, t in said if p < 3]) / max(1.0, minutes)
+    per_min = len([1 for p, t in said[:driving_said] if p < 3 and "racing Speedy" not in t]) / max(1.0, minutes)
     if minutes >= 3 and per_min > limit_pm and "practice_focus" not in sc.events:
         problems.append(f"too chatty: {per_min:.1f} engineer messages per minute")
     spots = len([1 for p, t in said if p == 4])

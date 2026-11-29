@@ -14,6 +14,7 @@ import time
 import tkinter as tk
 
 import my_voice
+import ghost as ghostlib
 from learner import label_for
 from tkinter import filedialog, messagebox
 
@@ -739,11 +740,46 @@ class Dashboard:
             b = tk.Button(bar, text=text, command=cmd, bg=CARD, fg=TXT, activebackground=RAISED,
                           activeforeground=TXT, relief="flat", font=(FONT, 9), padx=10, bd=0, cursor="hand2")
             b.pack(side="right", padx=(6, 0))
+        # ghost replay controls
+        bar2 = tk.Frame(t, bg=BG)
+        bar2.pack(fill="x", pady=(0, 6))
+
+        def btn(parent, text, cmd, accent=False):
+            b = tk.Button(parent, text=text, command=cmd, bg=ACC if accent else CARD, fg="#000" if accent else TXT,
+                          activebackground=RAISED, activeforeground=TXT, relief="flat",
+                          font=(FONTB if accent else FONT, 9), padx=10, bd=0, cursor="hand2")
+            b.pack(side="left", padx=(0, 6))
+            return b
+        self.b_ghost = btn(bar2, "\u25c9  Ghost replay", self._toggle_ghost, accent=True)
+        btn(bar2, "\u266a  Engineer debrief", self._ghost_debrief)
+        self.b_race_ghost = btn(bar2, "Race lap B while driving", self._race_ghost)
+        self.gh_ctrl = tk.Frame(bar2, bg=BG)
+        self.b_play = btn(self.gh_ctrl, "\u25b6  Play", self._ghost_play)
+        self.b_speed = btn(self.gh_ctrl, "1x", self._ghost_speed)
+        btn(self.gh_ctrl, "\u21ba  Restart", lambda: self._ghost_seek(0.0))
+        self.gh_scale = tk.Scale(self.gh_ctrl, from_=0, to=100, orient="horizontal", showvalue=0, length=260,
+                                 bg=BG, fg=TXT, troughcolor=CARD, highlightthickness=0, bd=0, sliderrelief="flat",
+                                 command=lambda v: self._ghost_seek(float(v), from_scale=True))
+        self.gh_scale.pack(side="left", padx=6)
         self.cmp_info = tk.Label(t, text="", fg=TXT, bg=BG, font=(FONT, 10), anchor="w", justify="left")
         self.cmp_info.pack(fill="x")
         self.c_cmp = tk.Canvas(t, bg=CARD, highlightthickness=0, height=520)
         self.c_cmp.pack(fill="both", expand=True, pady=(6, 0))
         self.c_cmp.bind("<Configure>", lambda ev: self.tab == "cmp" and self._schedule_redraw())
+        self.gh_frame = tk.Frame(t, bg=BG)
+        self.c_ghost = tk.Canvas(self.gh_frame, bg=CARD, highlightthickness=0)
+        self.c_ghost.pack(side="left", fill="both", expand=True, pady=(6, 0))
+        self.c_ghost.bind("<Configure>", lambda ev: self.ghost_mode and self._ghost_static())
+        self.gh_text = tk.Text(self.gh_frame, bg=CARD, fg=TXT, relief="flat", font=(FONT, 10), wrap="word",
+                               width=44, padx=12, pady=10, highlightthickness=0, cursor="arrow")
+        self.gh_text.pack(side="left", fill="y", padx=(8, 0), pady=(6, 0))
+        self.gh_text.tag_configure("h", foreground=ACC, font=(FONTB, 10))
+        self.gh_text.tag_configure("bad", foreground=BAD)
+        self.gh_text.tag_configure("good", foreground=GOOD)
+        self.gh_text.tag_configure("d", foreground=DIM)
+        self.ghost_mode = False
+        self.gh = None
+        self.gh_job = None
         self.cmp_choices = {}
         self.cmp_key = None
 
@@ -804,10 +840,14 @@ class Dashboard:
             r = prof["ref"]
             return {"bin": 4.0, "v": [round(x * 3.6, 1) for x in r["v"][::2]],
                     "thr": r["thr"][::2], "brk": r["brk"][::2], "t": r["t"][::2],
-                    "steer": r["steer"][::2]}
+                    "steer": r["steer"][::2], "x": r["x"][::2], "z": r["z"][::2],
+                    "lap_time": r["lap_time"]}
         return None
 
     def _draw_compare(self):
+        if self.ghost_mode:
+            self._ghost_build()
+            return
         c = self.c_cmp
         c.delete("all")
         w, h = max(c.winfo_width(), 400), max(c.winfo_height(), 300)
@@ -889,6 +929,342 @@ class Dashboard:
                 txt += f"   Gains most in {label_for(prof.get('corner_names'), gain[0], True)} ({gain[1]:+.2f}s)."
         self.cmp_info.config(text=txt)
 
+    # ------------------------------------------------------------------ ghost replay
+    def _ghost_of(self, name):
+        """The chosen lap as a ghost: (Ghost, is_mine) or (None, False)."""
+        tr = self._trace(name)
+        kind, ref = self.cmp_choices.get(name, (None, None))
+        if not tr or not tr.get("t") or len(tr["t"]) < 20:
+            return None, False
+        if kind == "friend":
+            g = ghostlib.Ghost(tr, str(tr.get("driver") or "Friend")[:20], tr.get("lap_time"))
+            return g, False
+        if kind == "lap":
+            sid, n = ref
+            d = self._load(os.path.join(self.dir, sid + ".json")) or {}
+            lt = next((l["time"] for l in d.get("laps", []) if l.get("n") == n), None)
+            return ghostlib.Ghost(tr, f"Lap {n}", lt), True
+        return ghostlib.Ghost(tr, "You", tr.get("lap_time")), True
+
+    def _ghost_names(self):
+        """(name of lap A's driver, name of lap B's driver) for the texts."""
+        A, B = self.gh["A"], self.gh["B"]
+        me = "You" if self.gh["a_mine"] else A.name
+        other = B.name
+        if self.gh["b_mine"] and B.name == "You":
+            other = "your best"
+        if not self.gh["a_mine"] and me == other:
+            other = "lap B"
+        return me, other
+
+    def _toggle_ghost(self):
+        self.ghost_mode = not self.ghost_mode
+        if self.ghost_mode:
+            self.c_cmp.pack_forget()
+            self.gh_frame.pack(fill="both", expand=True)
+            self.gh_ctrl.pack(side="left", padx=(12, 0))
+            self.b_ghost.config(text="←  Back to graphs")
+            self._ghost_build()
+        else:
+            self._ghost_play(stop=True)
+            self.gh_frame.pack_forget()
+            self.gh_ctrl.pack_forget()
+            self.c_cmp.pack(fill="both", expand=True, pady=(6, 0))
+            self.b_ghost.config(text="\u25c9  Ghost replay")
+            self._draw_compare()
+
+    def _ghost_build(self):
+        """(Re)load the two laps, the corner analysis and the map for the replay."""
+        A, a_mine = self._ghost_of(self.cmp_a.get())
+        B, b_mine = self._ghost_of(self.cmp_b.get())
+        t = self.gh_text
+        t.config(state="normal")
+        t.delete("1.0", "end")
+        if not A or not B:
+            self.gh = None
+            self.c_ghost.delete("all")
+            t.insert("end", "Pick two laps above (Lap A = you, Lap B = the one to beat).\n\n", "h")
+            t.insert("end", "Tip: in the Leaderboard tab, select a driver and click\n'Compare with my best' - "
+                            "their lap shows up here as lap B.", "d")
+            t.config(state="disabled")
+            return
+        d = self._load(self.selected) if self.selected else None
+        prof = self._profile_data(d.get("profile")) if d else None
+        corners = (prof or {}).get("corners", [])
+        names = (prof or {}).get("corner_names")
+        # the map: any lap that has positions, else your reference lap
+        base = next((g for g in (B, A) if g.x and g.z), None)
+        if base:
+            mx, mz, mbin = base.x, base.z, base.bin
+        elif prof and prof.get("ref") and prof["ref"].get("x"):
+            mx, mz, mbin = prof["ref"]["x"], prof["ref"]["z"], 2.0
+        else:
+            mx = mz = None
+            mbin = 4.0
+        T = self.gh["T"] if self.gh else 0.0
+        self.gh = {"A": A, "B": B, "a_mine": a_mine, "b_mine": b_mine, "T": T, "play": False,
+                   "speed": self.gh["speed"] if self.gh else 1.0, "map": (mx, mz, mbin),
+                   "corners": corners, "names": names, "last": None}
+        me, other = self._ghost_names()
+        lab = lambda cid: label_for(names, cid, False)
+        found = ghostlib.analyse(A, B, corners, label=lab)
+        self.gh["found"] = found
+        self.gh_scale.config(to=max(A.lap_time, B.lap_time) + 1.0)
+        # analysis panel
+        diff = A.lap_time - B.lap_time
+        t.insert("end", f"{me if me != 'You' else 'You'}  {fmt(A.lap_time)}   vs   {other}  {fmt(B.lap_time)}\n", "h")
+        t.insert("end", (f"{abs(diff):.3f}s slower" if diff > 0 else f"{abs(diff):.3f}s quicker") + "\n\n",
+                 "bad" if diff > 0 else "good")
+        if not corners:
+            t.insert("end", "Drive a clean lap here first so I know the corners.\n", "d")
+        losses = [f for f in found if f["total"] > 0.02]
+        gains = [f for f in found if f["total"] < -0.02]
+        if losses:
+            t.insert("end", "WHERE THE TIME GOES\n", "h")
+            for i, f in enumerate(losses[:6]):
+                tag = f"f{i}"
+                t.insert("end", f"{f['label']}   +{f['total']:.2f}s\n", ("bad", tag))
+                why = ghostlib.reason_sentence(f, other)
+                if why:
+                    t.insert("end", why + "\n", tag)
+                    t.insert("end", f"Try: {ghostlib.advice(f, other)}.\n\n", ("d", tag))
+                else:
+                    t.insert("end", "Same inputs - small gains everywhere. Watch the replay.\n\n", ("d", tag))
+                self._bind_jump(tag, f)
+        if gains:
+            t.insert("end", "WHERE YOU'RE QUICKER\n" if me == "You" else f"WHERE {me.upper()} IS QUICKER\n", "h")
+            for i, f in enumerate(sorted(gains, key=lambda f: f["total"])[:3]):
+                tag = f"g{i}"
+                t.insert("end", f"{f['label']}   {f['total']:.2f}s\n", ("good", tag))
+                self._bind_jump(tag, f)
+        t.insert("end", "\nClick a corner to jump the replay there.", "d")
+        t.config(state="disabled")
+        self._ghost_static()
+        self._ghost_draw()
+
+    def _bind_jump(self, tag, f):
+        try:
+            self.gh_text.tag_bind(tag, "<Button-1>", lambda ev, f=f: self._ghost_jump(f))
+        except Exception:
+            pass
+
+    def _ghost_jump(self, f):
+        A = self.gh["A"]
+        start = max(0, f["a"]["s0"] - int(120 / A.bin))
+        self._ghost_seek(A.t[start])
+
+    def _map_pos(self, dist):
+        mx, mz, mbin = self.gh["map"]
+        if not mx:
+            return None
+        i = max(0.0, min(len(mx) - 1.001, dist / mbin))
+        j, f = int(i), i - int(i)
+        return mx[j] + (mx[j + 1] - mx[j]) * f, mz[j] + (mz[j + 1] - mz[j]) * f
+
+    def _ghost_static(self):
+        c = self.c_ghost
+        c.delete("all")
+        if not self.gh:
+            return
+        w, h = max(c.winfo_width(), 300), max(c.winfo_height(), 300)
+        mx, mz, mbin = self.gh["map"]
+        if not mx or len(mx) < 10:
+            self.gh["tf"] = None
+            c.create_text(w / 2, h / 2, text="No track positions in these laps -\nthe gap and analysis still work.",
+                          fill=DIM, font=(FONT, 10), justify="center")
+            return
+        minx, maxx, minz, maxz = min(mx), max(mx), min(mz), max(mz)
+        pad = 40
+        s = min((w - 2 * pad) / max(1e-6, maxx - minx), (h - 2 * pad - 50) / max(1e-6, maxz - minz))
+        ox = (w - (maxx - minx) * s) / 2
+        oy = 50 + (h - 50 - (maxz - minz) * s) / 2
+        self.gh["tf"] = (minx, maxz, s, ox, oy)
+        P = lambda x, z: (ox + (x - minx) * s, oy + (maxz - z) * s)
+        step = max(1, len(mx) // 700)
+        pts = []
+        for i in range(0, len(mx), step):
+            pts += P(mx[i], mz[i])
+        c.create_line(*pts, fill="#232b35", width=12, capstyle="round", joinstyle="round")
+        # where lap A loses (red) / gains (green) - painted on the track
+        for f in self.gh.get("found", []):
+            if abs(f["total"]) < 0.03:
+                continue
+            col = BAD if f["total"] > 0 else GOOD
+            A = self.gh["A"]
+            d0, d1 = f["a"]["s0"] * A.bin, f["a"]["s1"] * A.bin
+            seg = []
+            dd = d0
+            while dd <= d1:
+                p = self._map_pos(dd)
+                seg += P(*p)
+                dd += mbin * step
+            if len(seg) >= 4:
+                c.create_line(*seg, fill=col, width=4 if abs(f["total"]) < 0.1 else 6, capstyle="round")
+        for cn in self.gh["corners"]:
+            p = self._map_pos(cn["apex"] * 2.0)
+            if p:
+                x, y = P(*p)
+                c.create_text(x, y - 14, text=label_for(self.gh["names"], cn["id"], True), fill=DIM,
+                              font=("Consolas", 8))
+        x, y = P(*self._map_pos(0.0))
+        c.create_rectangle(x - 2, y - 8, x + 2, y + 8, fill=TXT, width=0)
+
+    def _ghost_draw(self):
+        c, g = self.c_ghost, self.gh
+        c.delete("dyn")
+        if not g:
+            return
+        A, B, T = g["A"], g["B"], g["T"]
+        me, other = self._ghost_names()
+        ia, ib = A.idx_at_time(T), B.idx_at_time(T)
+        tf = g.get("tf")
+        if tf:
+            minx, maxz, s, ox, oy = tf
+            for gh, fi, col, nm in ((B, ib, ACC, other), (A, ia, GOOD, me)):
+                p = self._map_pos(fi * gh.bin)
+                if not p:
+                    continue
+                x, y = ox + (p[0] - minx) * s, oy + (maxz - p[1]) * s
+                c.create_oval(x - 8, y - 8, x + 8, y + 8, fill=col, outline=CARD, width=2, tags="dyn")
+                c.create_text(x + 12, y, text=nm, anchor="w", fill=col, font=(FONTB, 9), tags="dyn")
+        lead, gap = ghostlib.gap_at_time(A, B, T)
+        lead_name = me if lead is A else other
+        w = max(c.winfo_width(), 300)
+        c.create_text(16, 14, anchor="nw", text=f"{fmt(min(T, max(A.lap_time, B.lap_time)))}", fill=TXT,
+                      font=("Consolas", 16, "bold"), tags="dyn")
+        txt = "level" if gap < 0.005 else f"{lead_name} ahead by {gap:.2f}s"
+        c.create_text(w / 2, 14, anchor="n", text=txt, fill=GOOD if lead is A else ACC,
+                      font=(FONTB, 14), tags="dyn")
+        va, vb = A.value_at(A.v, ia), B.value_at(B.v, ib)
+        c.create_text(w - 16, 12, anchor="ne", text=f"{me}  {va:.0f} km/h", fill=GOOD, font=("Consolas", 10), tags="dyn")
+        c.create_text(w - 16, 30, anchor="ne", text=f"{other}  {vb:.0f} km/h", fill=ACC, font=("Consolas", 10), tags="dyn")
+        try:
+            self.gh_scale.set(T)
+        except Exception:
+            pass
+
+    def _ghost_seek(self, T, from_scale=False):
+        if not self.gh:
+            return
+        if from_scale and abs(T - self.gh["T"]) < 0.05:
+            return
+        self.gh["T"] = max(0.0, T)
+        self._ghost_draw()
+
+    def _ghost_play(self, stop=False):
+        g = self.gh
+        if not g:
+            return
+        g["play"] = False if stop else not g["play"]
+        self.b_play.config(text="⏸  Pause" if g["play"] else "▶  Play")
+        if g["play"]:
+            if g["T"] >= max(g["A"].lap_time, g["B"].lap_time):
+                g["T"] = 0.0
+            g["last"] = time.monotonic()
+            self._ghost_tick()
+
+    def _ghost_speed(self):
+        if not self.gh:
+            return
+        order = [0.5, 1.0, 2.0, 4.0]
+        sp = order[(order.index(self.gh["speed"]) + 1) % len(order)] if self.gh["speed"] in order else 1.0
+        self.gh["speed"] = sp
+        self.b_speed.config(text=f"{sp:g}x")
+
+    def _ghost_tick(self):
+        g = self.gh
+        if not g or not g["play"] or not self.ghost_mode:
+            return
+        now = time.monotonic()
+        g["T"] += (now - (g["last"] or now)) * g["speed"]
+        g["last"] = now
+        end = max(g["A"].lap_time, g["B"].lap_time) + 0.5
+        if g["T"] >= end:
+            g["T"] = end
+            self._ghost_play(stop=True)
+        self._ghost_draw()
+        if g["play"]:
+            self.root.after(40, self._ghost_tick)
+
+    def _ghost_debrief(self):
+        """The engineer talks you through where you lose time to lap B."""
+        if not self.gh or not self.ghost_mode:
+            A, _ = self._ghost_of(self.cmp_a.get())
+            B, _ = self._ghost_of(self.cmp_b.get())
+            if not A or not B:
+                messagebox.showinfo("Race Engineer", "Pick two laps first (Lap A = you, Lap B = the one to beat).")
+                return
+            if not self.ghost_mode:
+                self._toggle_ghost()
+        g = self.gh
+        if not g:
+            return
+        me, other = self._ghost_names()
+        A, B, found = g["A"], g["B"], g["found"]
+        diff = A.lap_time - B.lap_time
+        if me == "You":
+            parts = [f"Right, you against {other}. You're {self._spoken_gap(diff)} "
+                     f"{'down' if diff > 0 else 'up'} over the lap."]
+        else:
+            parts = [f"{me} against {other}, {self._spoken_gap(diff)} {'down' if diff > 0 else 'up'}."]
+        losses = [f for f in found if f["total"] > 0.03][:3]
+        for i, f in enumerate(losses):
+            lead = ("Biggest loss is " if i == 0 else "Then ") + f"{f['label']}, {self._spoken_gap(f['total'])}."
+            why = ghostlib.reason_sentence(f, other).replace(" m ", " metres ").replace("km/h", "k p h")
+            if why:
+                adv = ghostlib.advice(f, other)
+                parts.append(f"{lead} {why} {adv[0].upper()}{adv[1:]}.")
+            else:
+                parts.append(lead)
+        gains = [f for f in found if f["total"] < -0.05]
+        if gains and me == "You":
+            best = min(gains, key=lambda f: f["total"])
+            parts.append(f"Good news, you're quicker in {best['label']}. Keep that.")
+        if not losses:
+            parts.append("No big losses anywhere, it's small bits everywhere. Watch the replay for the line.")
+        self.e.say(" ".join(p.strip() for p in parts), 2)
+
+    @staticmethod
+    def _spoken_gap(x):
+        x = abs(x)
+        if x < 0.95:
+            n = max(1, round(x * 10))
+            return "a tenth" if n == 1 else f"{n} tenths"
+        return f"{x:.1f} seconds"
+
+    def _race_ghost(self):
+        """Use lap B as a ghost while you drive: purple dot on the overlay map, gap to it,
+        and after each lap the engineer tells you where you lost time to it."""
+        name = self.cmp_b.get()
+        kind, ref = self.cmp_choices.get(name, (None, None))
+        if self.e.ghost and getattr(self.e, "ghost_name_key", None) == name:
+            self.e.set_ghost(None)
+            self.e.ghost_name_key = None
+            self.b_race_ghost.config(text="Race lap B while driving")
+            return
+        tr = self._trace(name)
+        if not tr:
+            messagebox.showinfo("Race Engineer", "Pick the lap you want to race as Lap B first.")
+            return
+        d = self._load(self.selected) if self.selected else {}
+        lap = dict(tr)
+        lap.setdefault("track", d.get("track"))
+        lap.setdefault("layout", d.get("layout"))
+        if kind == "friend":
+            lap["driver"] = tr.get("driver") or "Friend"
+        elif kind == "lap":
+            lap["driver"] = name.split("  ")[0]
+            lap["lap_time"] = self._ghost_of(name)[0].lap_time
+        else:
+            lap["driver"] = "your best"
+        self.e.set_ghost(lap)
+        self.e.ghost_name_key = name
+        self.b_race_ghost.config(text=f"✓ Racing {lap['driver'][:16]} (click to stop)")
+        messagebox.showinfo("Race Engineer", f"Racing {lap['driver']}'s {fmt(lap.get('lap_time') or 0)} on "
+                            f"{lap['track']}.\n\nPurple dot on the overlay map = them, 'VS' = your gap. "
+                            "After every lap the engineer tells you where you lost time to them.")
+
+
     def _share_lap(self):
         d = self._load(self.selected) if self.selected else None
         if not d:
@@ -966,7 +1342,8 @@ class Dashboard:
         top.pack(fill="x", pady=(10, 4))
         self.board_title = tk.Label(top, text="", fg=TXT, bg=BG, font=(FONTB, 11), anchor="w")
         self.board_title.pack(side="left")
-        for text, cmd in (("\u21bb  Refresh", self._load_board), ("Compare with my best \u2192", self._board_compare)):
+        for text, cmd in (("\u21bb  Refresh", self._load_board), ("Compare with my best \u2192", self._board_compare),
+                          ("\u25c9  Ghost replay \u2192", lambda: self._board_compare(ghost=True))):
             tk.Button(top, text=text, command=cmd, bg=CARD, fg=TXT, activebackground=RAISED, activeforeground=TXT,
                       relief="flat", font=(FONT, 9), padx=10, bd=0, cursor="hand2").pack(side="right", padx=(6, 0))
         # you + friends
@@ -1114,7 +1491,8 @@ class Dashboard:
         self.board_status.config(text=(self.e.cloud_status + "   \u00b7   " if self.e.cloud_status else "")
                                  + "\u25b6 you   \u2605 friend   \u00b7   select a driver > 'Compare with my best'" + extra)
 
-    def _board_compare(self):
+    def _board_compare(self, ghost=False):
+        self.board_want_ghost = ghost
         sel = self.board_list.curselection()
         if not sel or sel[0] >= len(self.board_rows):
             messagebox.showinfo("Race Engineer", "Select a driver in the list first.")
@@ -1152,6 +1530,10 @@ class Dashboard:
         if mine:
             self.cmp_a.set(mine)
         self._show_tab("cmp")
+        if getattr(self, "board_want_ghost", False) and not self.ghost_mode:
+            self._toggle_ghost()
+        elif self.ghost_mode:
+            self._ghost_build()
 
     # ------------------------------------------------------------------ corners (your own names)
     def _build_corners(self, main):

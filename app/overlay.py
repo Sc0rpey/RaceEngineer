@@ -24,6 +24,7 @@ BRK_FILL = "#241011"
 TXT = "#e8edf2"
 DIM = "#7d8794"
 ACC = "#f5b301"
+GHOST = "#a78bfa"      # ghost car (purple)
 MAPCOL = {"b": BRK, "t": THR, "p": ACC, "c": "#5b6573"}
 UI = "Segoe UI"
 UIB = "Segoe UI Semibold"
@@ -313,6 +314,8 @@ class Overlay:
             parts.append(f"{self.e.voice.preset_name()} \u00b7 {self.e.chatter}")
         except Exception:
             pass
+        if ui.get("ghost_name") and ui.get("ghost_gap") is not None:
+            parts.append(f"VS {ui['ghost_name'].upper()[:12]} {ui['ghost_gap']:+.2f}")
         if not ui.get("coaching"):
             parts.append("COACH OFF")
         if ui.get("muted"):
@@ -322,6 +325,17 @@ class Overlay:
         self.map_tick += 1
         if self.map_tick % 8 == 0:
             self._draw_map()
+        self._draw_ghost()
+
+    def _draw_ghost(self):
+        c = self.c
+        c.delete("ghost")
+        xy, tf = self.e.ui.get("ghost_xy"), getattr(self, "map_tf", None)
+        if self.view != "trace" or not xy or not tf:
+            return
+        minx, maxz, s, ox, oy = tf
+        px, py = ox + (xy[0] - minx) * s, oy + (maxz - xy[1]) * s
+        c.create_oval(px - 5, py - 5, px + 5, py + 5, fill=GHOST, outline="", tags="ghost")
 
     def _draw_map(self):
         c, e = self.c, self.e
@@ -345,6 +359,7 @@ class Overlay:
 
         def P(x, z):
             return ox + (x - minx) * s, oy + (maxz - z) * s
+        self.map_tf = (minx, maxz, s, ox, oy)
 
         if ref:
             step = max(1, len(xs) // 500)
