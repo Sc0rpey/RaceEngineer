@@ -55,12 +55,16 @@ class Engineer:
         self.last = None
         self.last_completed = None
         self.pending_lap = None
+        self.lap_boundary_t = -1e9
+        self.boundary_kind = None
+        self.boundary_matched = True
         self.cooldown = {}
         self.last_coach_t = -1e9
         self.evaluated = set()
         self.pending_eval = {}
         self.session_laps = []
         self.session_corner_loss = {}
+        self.session_invalid = []
         self.last_event_t = {}
         self.inactive_since = None
         self.summary_given = True
@@ -98,7 +102,7 @@ class Engineer:
         if level == "Essentials":
             return key in self.ESSENTIAL_KEYS or (key or "").startswith("dmg_")
         # Normal: no small talk, and no driving tips while you're fighting with a car
-        if prio == CHAT and key not in ("laptime", "lapcmp", "gaps"):
+        if prio == CHAT and key not in ("laptime", "lapcmp", "gaps", "invalid"):
             return False
         if prio == COACH and close and not self.focus:
             return False
@@ -108,6 +112,10 @@ class Engineer:
         if not self._allowed(prio, key):
             return False
         now = self.last.t if self.last else 0.0
+        if prio <= CHAT:                 # small talk: at most one every 20 seconds
+            if now - getattr(self, "_last_chat", -1e9) < 20:
+                return False
+            self._last_chat = now
         if key is not None:
             last = self.cooldown.get(key)
             if last is not None and now - last < cooldown:
@@ -155,31 +163,99 @@ class Engineer:
         self.setup.update(tel)
         self._detect_events(tel)
 
-        # lap completed?
-        if self.last_completed is not None and tel.completed_laps > self.last_completed:
-            self.pending_lap = (self.buf, tel.t, tel.completed_laps, self.last_completed)
-            self.buf = self._new_buffer(tel)
-        elif prev and 0 <= tel.lap_dist and tel.lap_dist + 200 < prev.lap_dist and tel.completed_laps == self.last_completed:
-            # jumped back (reset to pits / restart) -> this lap doesn't count
-            self.buf = self._new_buffer(tel)
-            self.buf.invalid = True
-        self.last_completed = tel.completed_laps
-        if self.pending_lap and (tel.t - self.pending_lap[1] > 0.4):
-            self._finish_lap(tel, *self.pending_lap)
-            self.pending_lap = None
+        self._lap_boundary(tel, prev)
 
         if self.pending_cmp:
             self._lap_comparison(tel)
 
         b = self.buf
+        if b.await_wrap:
+            # the game counted the lap a moment before we're over the line: these last
+            # metres still belong to the lap that just ended
+            if 0 <= tel.lap_dist < 0.5 * b.length:
+                b.await_wrap = False
+            else:
+                if self.pending_lap:
+                    self.pending_lap["buf"].add(tel)
+                self._update_ui(tel, -1)
+                return
         if tel.in_pitlane:
             b.pit = True
-        if not tel.lap_valid:
-            b.invalid = True
         idx = b.add(tel)
+        if not tel.lap_valid and not b.invalid and tel.t - self.lap_boundary_t > 1.0:
+            # (first second of a lap ignored: the game can still show the last lap's flag)
+            self._lap_invalidated(tel, b, idx if idx >= 0 else int(max(0, tel.lap_dist) / BIN))
         if idx >= 0:
             self._live_coaching(tel, idx)
         self._update_ui(tel, idx)
+
+    # ------------------------------------------------------------------ lap boundary
+    def _lap_boundary(self, tel, prev):
+        """A new lap starts when the game counts it OR when we cross the line, whichever
+        comes first. RaceRoom doesn't always update the lap counter and the lap distance
+        in the same frame, so the second signal (a frame or two later) only confirms it."""
+        L = self.buf.length if self.buf else max(100.0, tel.layout_len)
+        win = min(400.0, 0.3 * L)
+        wrapped = False
+        if prev is not None and 0 <= tel.lap_dist < win and L - win < prev.lap_dist <= L + 60:
+            dt = max(0.02, tel.t - prev.t)
+            moved = (L - prev.lap_dist) + tel.lap_dist
+            wrapped = moved <= max(tel.speed, prev.speed, 5.0) * dt * 1.6 + 80
+        recent = tel.t - self.lap_boundary_t < 6.0
+        counted = self.last_completed is not None and tel.completed_laps > self.last_completed
+        pl = self.pending_lap
+        if counted:
+            if recent and self.boundary_kind == "wrap" and not self.boundary_matched:
+                self.boundary_matched = True             # we already started the lap at the line
+                if pl:
+                    pl["counted"] = True
+                    pl["completed"] = tel.completed_laps
+                    pl["both_t"] = tel.t
+            else:
+                self._start_lap(tel, "count", tel.completed_laps, self.last_completed)
+                if wrapped or 0 <= tel.lap_dist < 0.5 * L:
+                    self.boundary_matched = True
+                    self.pending_lap["wrapped"] = True
+                    self.pending_lap["both_t"] = tel.t
+                else:
+                    self.buf.await_wrap = True
+        elif wrapped or (self.buf and self.buf.await_wrap and prev is not None
+                         and 0 <= tel.lap_dist < win and prev.lap_dist > tel.lap_dist + 200):
+            if recent and self.boundary_kind == "count" and not self.boundary_matched:
+                self.boundary_matched = True
+                self.buf.await_wrap = False
+                if pl:
+                    pl["wrapped"] = True
+                    pl["both_t"] = tel.t
+            elif self.last_completed is not None:
+                self._start_lap(tel, "wrap", self.last_completed + 1, self.last_completed)
+        elif prev and 0 <= tel.lap_dist and tel.lap_dist + 200 < prev.lap_dist <= L + 60 \
+                and self.last_completed is not None and tel.completed_laps == self.last_completed:
+            # jumped back (reset to pits / restart) -> this lap doesn't count
+            self.buf = self._new_buffer(tel)
+            self.buf.invalidate("reset")
+        if tel.completed_laps >= 0 or self.last_completed is None:
+            self.last_completed = tel.completed_laps
+        pl = self.pending_lap
+        if pl:
+            done = (pl["both_t"] is not None and tel.t - pl["both_t"] > 0.4) or tel.t - pl["t"] > 3.0
+            if done:
+                self.pending_lap = None
+                self._finish_lap(tel, pl["buf"], pl["t"], pl["completed"], pl["prev_completed"],
+                                 counted=pl["counted"])
+
+    def _start_lap(self, tel, kind, completed, prev_completed):
+        if self.pending_lap:                             # two laps in a row before the first finished
+            pl, self.pending_lap = self.pending_lap, None
+            self._finish_lap(tel, pl["buf"], pl["t"], pl["completed"], pl["prev_completed"],
+                             counted=pl["counted"])
+        self.pending_lap = {"buf": self.buf, "t": tel.t, "completed": completed,
+                            "prev_completed": prev_completed, "counted": kind == "count",
+                            "wrapped": kind == "wrap", "both_t": None}
+        self.buf = self._new_buffer(tel)
+        self.lap_boundary_t = tel.t
+        self.boundary_kind = kind
+        self.boundary_matched = False
 
     # ------------------------------------------------------------------
     def _new_buffer(self, tel):
@@ -199,13 +275,17 @@ class Engineer:
         self.profile = TrackProfile(self.data_dir, tel.track, tel.layout, tel.car_id,
                                     car_name, tel.layout_len)
         self.buf = self._new_buffer(tel)
-        self.buf.invalid = True            # we joined mid-lap
+        # (joined mid-lap? then we didn't see this lap's start and it won't count anyway)
         self.last_completed = tel.completed_laps
+        self.pending_lap = None
+        self.lap_boundary_t = -1e9
+        self.boundary_matched = True
         self.setup.reset()
         self.strategy.reset()
         self.rater.reset()
         self.session_laps = []
         self.session_corner_loss = {}
+        self.session_invalid = []
         self.pending_eval = {}
         self.summary_given = False
         self.focus = None
@@ -277,6 +357,8 @@ class Engineer:
     # ------------------------------------------------------------------ coaching
     def _live_coaching(self, tel, idx):
         p = self.profile
+        if self.buf.learn_queue:
+            self._flush_learning(self.buf, idx=idx)
         if not p or not p.ref or not p.corners or tel.in_pitlane or self.buf.pit:
             return
         for c in p.corners:
@@ -288,7 +370,7 @@ class Engineer:
                 b = self.buf
                 if b.started_at_idx is None or b.started_at_idx > c["s0"]:
                     return
-                m = corner_metrics(b.finalized(), c, b.events)
+                m = corner_metrics(b.finalized_range(c["s0"] - 10, c["s1"] + 10), c, b.events)
                 if not m:
                     return
                 st = p.corner_stat(cid)
@@ -304,14 +386,132 @@ class Engineer:
                             self._coach_corner(tel, c, m, best_m, loss, practice=True)
                 elif self.coaching and not m["offtrack"]:
                     self._coach_corner(tel, c, m, best_m, loss)
-                if clean:
-                    p.learn_corner(cid, m, loss)
-                    p.learn_grip(m)
-                    if loss is not None:
-                        self.session_corner_loss.setdefault(cid, []).append(loss)
-                        b.corner_loss[cid] = round(loss, 3)
-                        b.corner_time[cid] = round(m["time"], 3)
+                if not m["offtrack"]:
+                    # learned a bit later, once we know the lap wasn't lost right here
+                    # (an invalid lap still teaches us every other corner)
+                    b.learn_queue.append((c, m, loss))
                 return
+
+    def _spoiled_corners(self, b):
+        """Corners whose data can't be trusted on this lap: the one where the lap was
+        lost (and the next one, the line through it was probably compromised)."""
+        p = self.profile
+        if b.invalid_idx is None or not p or not p.corners:
+            return set()
+        bad = set()
+        cs = p.corners
+        for k, c in enumerate(cs):
+            if c["s0"] - 40 <= b.invalid_idx <= c["s1"] + 40:
+                bad.add(c["id"])
+                if k + 1 < len(cs):
+                    bad.add(cs[k + 1]["id"])
+        return bad
+
+    def _flush_learning(self, b, idx=None, final=False):
+        p = self.profile
+        if not p or not b.learn_queue:
+            return
+        keep = []
+        spoiled = self._spoiled_corners(b) if b.invalid else set()
+        for c, m, loss in b.learn_queue:
+            if not final and idx is not None and idx < c["s1"] + 60:
+                keep.append((c, m, loss))                # wait ~120 m after the corner
+                continue
+            cid = c["id"]
+            if cid in spoiled or b.pit:
+                continue
+            p.learn_corner(cid, m, loss)
+            p.learn_grip(m)
+            if loss is not None:
+                self.session_corner_loss.setdefault(cid, []).append(loss)
+                b.corner_loss[cid] = round(loss, 3)
+                b.corner_time[cid] = round(m["time"], 3)
+        b.learn_queue = keep
+
+    def _corner_at(self, idx):
+        p = self.profile
+        if not p or not p.corners:
+            return None
+        best = None
+        for c in p.corners:
+            if c["s0"] - 25 <= idx <= c["s1"] + 40:
+                d = abs(idx - c["apex"])
+                if best is None or d < best[0]:
+                    best = (d, c)
+        return best[1] if best else None
+
+    def _side_of_line(self, tel, idx, c):
+        """'inside' / 'outside' of the corner compared with the reference line, or None."""
+        p = self.profile
+        r = p.ref if p else None
+        if not r or c is None:
+            return None
+        x, z = r["x"], r["z"]
+        n = len(x)
+        try:
+            i0, i1 = max(0, idx - 3), min(n - 1, idx + 3)
+            hx, hz = x[i1] - x[i0], z[i1] - z[i0]
+            ox, oz = tel.pos_x - x[idx], tel.pos_z - z[idx]
+            a0, a, a1 = max(0, c["apex"] - 8), c["apex"], min(n - 1, c["apex"] + 8)
+            curv = (x[a] - x[a0]) * (z[a1] - z[a]) - (z[a] - z[a0]) * (x[a1] - x[a])
+        except (IndexError, TypeError):
+            return None
+        hl = (hx * hx + hz * hz) ** 0.5
+        if hl < 1e-3 or abs(curv) < 1e-6:
+            return None
+        off = (hx * oz - hz * ox) / hl                   # metres left(+)/right(-) of the line
+        if abs(off) < 1.5:
+            return None
+        return "inside" if (off > 0) == (curv > 0) else "outside"
+
+    def _lap_invalidated(self, tel, b, idx):
+        """The game just took the lap away: work out where and why, tell the driver."""
+        b.invalidate("cut", idx)
+        c = self._corner_at(idx)
+        recent = [(i, k) for i, k in b.events if idx - 60 <= i <= idx + 5]
+        lock = any(k.startswith("lock") for _, k in recent)
+        spin = any(k == "spin" for _, k in recent)
+        off = any(k == "off" for _, k in recent) or sum(1 for w in tel.tire_on_track if not w) >= 2
+        side = self._side_of_line(tel, idx, c)
+        phase = None
+        if c:
+            phase = "entry" if idx < c["apex"] - 3 else ("exit" if idx > c["apex"] + 3 else "apex")
+        p = self.profile
+        fast = None
+        if p and p.ref and 0 <= idx < len(p.ref["v"]) and p.ref["v"][idx]:
+            dv = kmh(tel.speed) - kmh(p.ref["v"][idx])
+            if dv > 6:
+                fast = int(dv)
+        if lock:
+            short, adv = "locked up and went off", "brake a touch earlier and ease off the pedal as you turn in"
+        elif spin:
+            short, adv = "too much throttle, the rear stepped out", "squeeze the throttle on and wait for the steering to straighten"
+        elif side == "inside" and phase != "exit":
+            short, adv = "cut the inside", "turn in a little later and keep two wheels on the kerb, not over it"
+        elif side == "outside" and phase == "entry":
+            short, adv = "too much speed in, ran wide", "brake a bit earlier so the car makes the apex"
+        elif side == "outside" or phase == "exit":
+            short, adv = "ran wide on the exit", "be patient with the throttle, or brake a bit earlier so you can open the steering sooner"
+        elif side == "inside":
+            short, adv = "cut the exit kerb", "keep it tighter on the exit, all four wheels inside the white line"
+        elif off:
+            short, adv = "four wheels off", "keep at least two wheels on the track there"
+        else:
+            short, adv = "track limits", "keep all four wheels inside the white lines there"
+        if fast and not lock and not spin and side != "inside":
+            adv += f", you were {fast} k p h quicker than your reference there"
+        times = 0
+        if p and c:
+            spots = p.d.setdefault("invalid_spots", {})
+            times = spots[str(c["id"])] = spots.get(str(c["id"]), 0) + 1
+        where = self.cn(c["id"]) if c else f"{int(idx * BIN)} metres into the lap"
+        b.invalid_info = {"cid": c["id"] if c else None, "m": int(idx * BIN), "short": short,
+                          "advice": adv, "times": times,
+                          "text": f"{where}: {short}. Next time: {adv}."}
+        self.ui["invalid"] = b.invalid_info["text"]
+        self.session_invalid.append(c["id"] if c else None)
+        if tel.session_type != 2 or not (tel.ahead_name or tel.behind_name):
+            self.say(f"Lap's gone, {where}, {short}.", CHAT, "invalid", 8)
 
     def _evaluate_previous_advice(self, cid, corner_time):
         pend = self.pending_eval.pop(cid, None)
@@ -452,12 +652,32 @@ class Engineer:
                 self.pending_eval[cid] = (kind, m["time"])
 
     # ------------------------------------------------------------------ laps
-    def _finish_lap(self, tel, b, t_done, completed, prev_completed):
-        lap_time = tel.lap_time_previous if tel.lap_time_previous > 0 else None
+    def _finish_lap(self, tel, b, t_done, completed, prev_completed, counted=True):
+        # counted=False: we crossed the line but the game never counted the lap, so its
+        # "previous lap time" still belongs to the lap before -> use our own timing
+        lap_time = tel.lap_time_previous if (counted and tel.lap_time_previous > 0) else None
+        if lap_time is None:
+            ts = [x for x in b.data["t"] if x is not None and x > 0]
+            if ts and b.coverage() > 0.93:
+                lap_time = max(ts) + (tel.t - t_done)
         cov = b.coverage()
-        valid = (not b.invalid and not b.pit and cov > 0.93 and b.started_at_idx is not None
-                 and b.started_at_idx < 25 and lap_time is not None and lap_time > 10
-                 and tel.session_phase in (-1, 5))
+        why = []                                   # why it doesn't count (for the log + app)
+        if b.invalid:
+            why.append(b.invalid_reason or "invalid")
+        if b.pit:
+            why.append("pit")
+        if b.started_at_idx is None or b.started_at_idx >= 25:
+            why.append("missed start")
+        if lap_time is None or lap_time <= 10:
+            why.append("no lap time")
+        if tel.session_phase in (1, 2, 3, 4):      # garage, grid walk, formation, countdown
+            why.append(f"phase {tel.session_phase}")
+        if cov <= 0.85:
+            why.append(f"data {int(cov * 100)}%")
+        valid = not why
+        print(f"[lap] {completed}: {lap_time if lap_time else '--'}  "
+              f"{'VALID' if valid else 'not counted: ' + ', '.join(why)}  "
+              f"(start bin {b.started_at_idx}, data {cov:.0%}, counted by game: {counted})")
         p = self.profile
         fuel_used = (b.fuel_start - tel.fuel_left) if (b.fuel_start is not None and b.fuel_start >= 0) else None
         wear_used = None
@@ -466,7 +686,8 @@ class Engineer:
         self.strategy.on_lap(tel, lap_time if valid else None, valid, fuel_used, wear_used, b.pit)
         self.rater.on_lap(lap_time, valid)
         self.setup.lap_done()
-        if lap_time is None or b.pit:
+        partial = b.started_at_idx is None or b.started_at_idx > 25 or cov < 0.6
+        if lap_time is None or b.pit or partial:
             self._refresh_setup()
             return
         p.add_lap_time(lap_time, valid)
@@ -487,7 +708,7 @@ class Engineer:
         self._lap_msgs_queue = []
         hold = tel.session_type == 2 and bool(tel.ahead_name or tel.behind_name)
         old_best = p.ref_time
-        if valid and (old_best is None or lap_time < old_best):
+        if valid and lap and (old_best is None or lap_time < old_best):
             p.set_reference(lap, lap_time)
             if self.cloud_enabled():
                 self.cloud_upload([os.path.basename(p.path)])
@@ -499,6 +720,9 @@ class Engineer:
                     f"Purple! New personal best, {say_time(lap_time)}, {tenths(old_best - lap_time)} quicker.",
                     f"Great lap! {say_time(lap_time)}, new best by {tenths(old_best - lap_time)}.",
                 ]), STRAT)
+        elif valid and (old_best is None or lap_time < old_best):
+            self._lap_say(f"Lap time {say_time(lap_time)}. I missed a bit of that lap's data, "
+                          f"so the next clean one becomes our reference.", CHAT, "laptime", 5)
         elif valid:
             delta = lap_time - old_best
             text = f"{say_time(lap_time)}, {tenths(delta)} off your best."
@@ -507,11 +731,33 @@ class Engineer:
                 text += f" Most time lost in {self.cn(worst[0])}, {tenths(worst[1])}."
             self._lap_say(text, CHAT, "laptime", 5)
         else:
-            self._lap_say(f"{say_time(lap_time)}, lap not counted.", CHAT, "laptime", 5)
+            info = b.invalid_info
+            if info:
+                text = f"{say_time(lap_time)}, not counted. "
+                if info.get("cid"):
+                    text += f"Next time in {self.cn(info['cid'])}, {info['advice']}."
+                else:
+                    text += f"Next time, {info['advice']}."
+                if info.get("times", 0) >= 3 and info.get("cid"):
+                    text += f" That's {info['times']} laps lost there now."
+            else:
+                text = f"{say_time(lap_time)}, lap not counted."
+            self._lap_say(text, CHAT, "laptime", 5)
+            if lap and p.d["ref"] is None and b.invalid_reason == "cut" and not b.pit:
+                # no clean lap yet: still use this one to map the corners, so coaching can start
+                p.set_reference(lap, lap_time, provisional=True)
+                if p.corners:
+                    self._lap_say(f"I've used it to map the track anyway, {len(p.corners)} corners. "
+                                  f"Give me a clean one for a proper reference.", CHAT, "laptime", 5)
+        self._flush_learning(b, final=True)
 
         self._record_lap(tel, b, lap_time, valid)
         if valid:
             self._check_setup_note(lap_time)
+        new_best = valid and (old_best is None or lap_time < old_best)
+        if lap_time < 45 and not new_best and tel.completed_laps % 3 != 0:
+            hold = False                         # short track: lap call only every third lap
+            self._lap_msgs_queue = []
         if hold:
             self.pending_cmp = {"t": tel.t, "lap": lap_time, "behind": tel.behind_name,
                                 "behind_laps": tel.behind_laps, "intro": " ".join(self._lap_msgs)}
@@ -785,26 +1031,34 @@ class Engineer:
         n = len(s["laps"]) + 1
         has_trace = False
         if b.coverage() > 0.9:
-            try:
-                lap = b.finalized()
-                step = 2                      # every 4 metres
-                trace = {"bin": BIN * step,
-                         "v": [round(x * 3.6, 1) for x in lap["v"][::step]],
-                         "thr": [round(x, 2) for x in lap["thr"][::step]],
-                         "brk": [round(x, 2) for x in lap["brk"][::step]],
-                         "steer": [round(x, 2) for x in lap["steer"][::step]],
-                         "t": [round(x, 3) for x in lap["t"][::step]],
-                         "gear": [int(x) for x in lap["gear"][::step]]}
-                folder = os.path.join(self.data_dir, "sessions", s["id"])
-                os.makedirs(folder, exist_ok=True)
-                with open(os.path.join(folder, f"lap_{n}.json"), "w", encoding="utf-8") as f:
-                    json.dump(trace, f, separators=(",", ":"))
-                has_trace = True
-            except Exception as ex:
-                print("[session] lap trace not saved:", ex)
+            folder = os.path.join(self.data_dir, "sessions", s["id"])
+            path = os.path.join(folder, f"lap_{n}.json")
+
+            def build_and_write(b=b, folder=folder, path=path):
+                # the finished lap's buffer isn't touched any more, so this can run in the
+                # background and the driving isn't held up on long tracks
+                try:
+                    lap = b.finalized()
+                    step = 2                      # every 4 metres
+                    trace = {"bin": BIN * step,
+                             "v": [round(x * 3.6, 1) for x in lap["v"][::step]],
+                             "thr": [round(x, 2) for x in lap["thr"][::step]],
+                             "brk": [round(x, 2) for x in lap["brk"][::step]],
+                             "steer": [round(x, 2) for x in lap["steer"][::step]],
+                             "t": [round(x, 3) for x in lap["t"][::step]],
+                             "gear": [int(x) for x in lap["gear"][::step]]}
+                    os.makedirs(folder, exist_ok=True)
+                    with open(path + ".tmp", "w", encoding="utf-8") as f:
+                        json.dump(trace, f, separators=(",", ":"))
+                    os.replace(path + ".tmp", path)
+                except Exception as ex:
+                    print("[session] lap trace not saved:", ex)
+            threading.Thread(target=build_and_write, daemon=True).start()
+            has_trace = True
         s["laps"].append({"n": n, "trace": has_trace, "time": round(lap_time, 3), "valid": bool(valid),
                           "pos": tel.position, "type": st, "corners": dict(b.corner_loss),
                           "corner_times": dict(b.corner_time),
+                          "why": (b.invalid_info or {}).get("text") if not valid else None,
                           "fuel": round(tel.fuel_left, 2) if tel.fuel_left >= 0 else None,
                           "tyre": round(min(tel.tire_wear), 3) if min(tel.tire_wear) > 0 else None})
         self.save_session()
@@ -919,6 +1173,14 @@ class Engineer:
                 spread = s[-1] - s[0]
                 parts.append(f"Your laps were within {tenths(spread)} of each other." if spread < 1
                              else f"Consistency needs work, laps spread over {spread:.1f} seconds.")
+        lost = getattr(self, "session_invalid", [])
+        if len(lost) >= 2:
+            spots = [c for c in lost if c]
+            top = max(set(spots), key=spots.count) if spots else None
+            txt = f"{len(lost)} laps lost to track limits"
+            if top and spots.count(top) >= 2:
+                txt += f", {spots.count(top)} of them in {self.cn(top)}"
+            parts.append(txt + ".")
         opp = [o for o in self.opportunities(2) if o[0] > 0.03]
         if opp:
             parts.append("The most time to find is in " +

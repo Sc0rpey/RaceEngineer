@@ -185,6 +185,11 @@ HOW IT LEARNS
 - It remembers which advice actually made you faster in which corner and
   gives more of that kind, less of the kind that didn't work.
 - The first 1-2 laps on a new track it just learns. Gets better every lap.
+- Invalid laps still count for learning: every corner except the one
+  where you lost the lap is learned, and setup data keeps coming in.
+  When RaceRoom takes a lap away the engineer tells you where and why
+  ("Lap's gone, Turn 5, ran wide on the exit") and what to do next
+  time. The app shows it under "Why laps didn't count".
 - Everything is saved in the "data" folder. Session reports with all
   laps, corner losses and setup ideas: app\data\sessions\
 

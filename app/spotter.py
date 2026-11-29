@@ -27,6 +27,8 @@ class Spotter:
         self.votes = 0            # >0: left = (-fz, fx); <0: flipped
         self.prev_f = None
         self.since_called = {}
+        self.cand, self.cand_since = (False, False), 0.0
+        self.last_call = -1e9
 
     def _calibrate(self, tel, f):
         """Learn which side is left from how the car turns vs. its sideways force (+X = left)."""
@@ -64,6 +66,11 @@ class Spotter:
                     right = True
 
         t = tel.t
+        # debounce: a car must be alongside for a moment before it's called (no flicker in packs)
+        if (left, right) != self.cand:
+            self.cand, self.cand_since = (left, right), t
+        if t - self.cand_since < 0.25 and (left or right):
+            left, right = self.left, self.right
         if left and right and not (self.left and self.right):
             self._call("Three wide, you're in the middle.", t)
         elif left and not self.left and not right:
@@ -90,7 +97,8 @@ class Spotter:
 
     def _call(self, text, t):
         last = self.since_called.get(text, -1e9)
-        if t - last < 1.0:
+        if t - last < 1.0 or (t - self.last_call < 0.8 and text != "Clear."):
             return
         self.since_called[text] = t
+        self.last_call = t
         self.say(text, SPOTTER)

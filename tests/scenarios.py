@@ -29,8 +29,9 @@ import voice  # noqa: E402
 class GenTrack(demo_source.DemoSource):
     """Simulator with a generated track shape and sample rate."""
 
-    def __init__(self, rnd, laps, hz):
-        self.p = dict(R=rnd.uniform(260, 900), a3=rnd.uniform(0, 0.35), a5=rnd.uniform(0, 0.2),
+    def __init__(self, rnd, laps, hz, size=None):
+        R = {"nordschleife": rnd.uniform(2800, 3300), "kart": rnd.uniform(110, 150)}.get(size, rnd.uniform(260, 900))
+        self.p = dict(R=R, a3=rnd.uniform(0, 0.35), a5=rnd.uniform(0, 0.2),
                       a2=rnd.uniform(0, 0.15), ph=rnd.uniform(0, 6.28), asp=rnd.uniform(0.45, 1.0),
                       alat=rnd.uniform(14, 32), vmax=rnd.uniform(48, 85))
         self.HZ = hz
@@ -71,7 +72,9 @@ class GenTrack(demo_source.DemoSource):
 EVENTS = ["pit_stop", "garage_reset", "pause", "game_closed", "invalid_lap", "off_track", "no_positions",
           "fuel_off", "tyres_off", "alone", "damage", "flags", "penalty", "track_switch", "dist_glitch",
           "frame_drops", "session_restart", "time_race", "practice", "qualify", "unknown_values",
-          "commands", "finish_race", "zero_speed_start"]
+          "commands", "finish_race", "zero_speed_start",
+          "nordschleife", "kart", "join_midlap", "grid_start", "many_cars", "long_wait", "setup_notes",
+          "practice_focus", "data_spikes", "lap_time_zero"]
 
 
 class Scenario:
@@ -85,7 +88,14 @@ class Scenario:
         self.events = set(rnd.sample(EVENTS, k))
         if "practice" in self.events and "qualify" in self.events:
             self.events.discard("qualify")
-        self.src = GenTrack(rnd, self.laps + 2, self.hz)
+        if "nordschleife" in self.events and "kart" in self.events:
+            self.events.discard("kart")
+        self.size = "nordschleife" if "nordschleife" in self.events else ("kart" if "kart" in self.events else None)
+        if self.size == "nordschleife":
+            self.laps = 2
+        self.src = GenTrack(rnd, self.laps + 2, self.hz, self.size)
+        if "join_midlap" in self.events:
+            self.src.s = self.src.L * rnd.uniform(0.2, 0.8)
         self.src.laps_total = self.laps
         self.ev_lap = {e: rnd.randint(1, max(1, self.laps - 1)) for e in self.events}
         self.track = f"GenTrack {idx}"
@@ -97,10 +107,44 @@ class Scenario:
         self.restart_done = False
         self.glitch_done = False
         self.laps_before_switch = 0
+        self.reads = 0
+        # RaceRoom doesn't always update the lap counter and lap distance in the same frame:
+        # 0 = same frame, 1 = distance resets first, 2 = lap counted first (distance still at the end)
+        self.line_mode = idx % 3
+        self.line_lag = rnd.randint(1, 4)
+        self._true_cl = None
+        self._old_cl = None
+        self._old_ltp = None
+        self._lag = 0
 
     def read(self):
         s = self.src
+        self.reads += 1
+        if "long_wait" in self.events and self.reads < self.hz * 40:
+            return None                                # app open, game not running yet
+        if "grid_start" in self.events and s.t < 8 and s.lap == 0:
+            tel = s.read()
+            s.s, s.t = 0.0, s.t                         # stand still on the grid
+            tel.speed = tel.throttle = 0.0
+            tel.lap_dist = 0.0
+            tel.session_phase = 3 if s.t < 4 else 4
+            tel.others = [(tel.pos_x + 2.5, tel.pos_z + 0.5), (tel.pos_x - 2.5, tel.pos_z)]
+            return tel
         tel = s.read()
+        if self._true_cl is not None and tel.completed_laps != self._true_cl:
+            self._old_cl = self._true_cl
+            self._lag = self.line_lag
+        self._true_cl = tel.completed_laps
+        if self._lag > 0 and self.line_mode:
+            self._lag -= 1
+            if self.line_mode == 1:
+                tel.completed_laps = self._old_cl
+                tel.lap_time_previous = self._old_ltp if self._old_ltp is not None else -1.0
+            else:
+                tel.lap_dist = tel.layout_len - 0.3
+                tel.lap_frac = 0.9999
+        else:
+            self._old_ltp = tel.lap_time_previous
         lap = tel.completed_laps
         ev = self.events
         tel.track = self.track if not self.switched else self.track + " B"
@@ -139,6 +183,19 @@ class Scenario:
             tel.delta_best = -1000.0
             tel.lap_time_best = -1.0
             tel.player_name = ""
+        if "many_cars" in ev:
+            tel.num_cars = 30
+            tel.others = [(tel.pos_x + self.rnd.uniform(-40, 40), tel.pos_z + self.rnd.uniform(-40, 40))
+                          for _ in range(29)]
+        if "data_spikes" in ev and self.rnd.random() < 0.003:
+            which = self.rnd.choice(["speed", "lat", "temp", "fuel", "dist"])
+            if which == "speed": tel.speed = 900.0
+            elif which == "lat": tel.lat_acc, tel.yaw_rate = 400.0, 40.0
+            elif which == "temp": tel.tire_temp = [[9999.0] * 3 for _ in range(4)]
+            elif which == "fuel": tel.fuel_left = -5.0
+            else: tel.lap_dist = tel.layout_len + 500
+        if "lap_time_zero" in ev and tel.lap_frac < 0.02:
+            tel.lap_time_previous = 0.0
         if "zero_speed_start" in ev and tel.t < 4:
             tel.speed = 0.0
             tel.throttle = 0.0
@@ -151,8 +208,10 @@ class Scenario:
         if "penalty" in ev and lap >= self.ev_lap["penalty"]:
             tel.num_penalties, tel.pen_drive_through = 1, 0.0
             tel.cut_warnings = 2
-        if "invalid_lap" in ev and lap == self.ev_lap["invalid_lap"]:
-            tel.lap_valid = False
+        if "invalid_lap" in ev and lap == self.ev_lap["invalid_lap"] and tel.lap_frac > 0.45:
+            tel.lap_valid = False                          # cut the track mid-lap
+            if tel.lap_frac < 0.46:
+                tel.tire_on_track = [True, False, True, False]
         if "off_track" in ev and lap == self.ev_lap["off_track"] and 0.5 < tel.lap_frac < 0.53:
             tel.tire_on_track = [False] * 4
         if "dist_glitch" in ev and not self.glitch_done and lap == self.ev_lap["dist_glitch"] and tel.lap_frac > 0.5:
@@ -197,7 +256,7 @@ class Scenario:
         if "track_switch" in ev and not self.switched and lap >= self.ev_lap["track_switch"] + 1:
             self.switched = True
             self.laps_before_switch = lap
-            self.src = GenTrack(self.rnd, self.laps + 2, self.hz)
+            self.src = GenTrack(self.rnd, self.laps + 2, self.hz, self.size)
             self.src.laps_total = self.laps
         return tel
 
@@ -236,7 +295,11 @@ def run(idx, ui=True):
     cmds = ["status", "setup", "practice", "coach", "voice", "chatter", "vol_up", "vol_down", "overlay_view",
             "overlay_reset", "summary", "rating", "spotter", "mute", "mute"]
     n = 0
-    limit = int(sc.hz * 60 * (sc.laps + 3) * 1.6)
+    slowest = [0.0]
+    slow_count = [0]
+    finished_at = 0
+    lap_s = sc.src.L / 45.0
+    limit = int(sc.hz * (lap_s * (sc.laps + 2) + 60) * 1.6) + (sc.hz * 40 if "long_wait" in sc.events else 0)
     t0 = time.time()
     while n < limit:
         n += 1
@@ -248,10 +311,27 @@ def run(idx, ui=True):
         if tel == "skip":
             continue
         try:
+            t1 = time.perf_counter()
             e.process(tel)
+            dt = time.perf_counter() - t1
+            if dt > slowest[0]:
+                slowest[0] = dt
+            if dt > 0.030:
+                slow_count[0] += 1
         except Exception:
             problems.append("ENGINE: " + traceback.format_exc())
             break
+        if n % 1500 == 0 and e.profile:
+            try:
+                if "setup_notes" in sc.events:
+                    pf = os.path.basename(e.profile.path)
+                    sug = e.setup_suggestion(pf)
+                    if sug and not e.pending_note:
+                        e.accept_suggestion(pf, sug)
+                if "practice_focus" in sc.events and e.profile.corners and e.focus is None:
+                    e.set_focus(sc.rnd.choice(e.profile.corners)["id"])
+            except Exception:
+                problems.append("FEATURE: " + traceback.format_exc())
         if ui and n % 97 == 0:
             for name, fn in (("overlay", ov._draw), ("map", ov._draw_map), ("app", app._tick),
                              ("web", lambda: json.dumps(web._state())), ("webref", lambda: json.dumps(web._ref()))):
@@ -265,7 +345,9 @@ def run(idx, ui=True):
             except Exception:
                 problems.append("COMMAND: " + traceback.format_exc())
         if tel is not None and getattr(tel, "finish_status", 0) == 1 and e.last_rating:
-            break
+            finished_at = finished_at or n
+            if n - finished_at > sc.hz * 3:          # a few seconds more so the last lap is saved
+                break
     if ui:
         for tab in ("cmp", "board", "corners", "notes", "over"):
             try:
@@ -286,11 +368,19 @@ def run(idx, ui=True):
     sessions = [f for f in os.listdir(os.path.join(data, "sessions")) if f.endswith(".json")] \
         if os.path.isdir(os.path.join(data, "sessions")) else []
     valid_laps = 0
+    wrongly_invalid = 0
+    no_reason = 0
+    spoil_any = {"invalid_lap", "garage_reset", "game_closed", "pit_stop", "session_restart", "track_switch",
+                 "data_spikes", "dist_glitch", "frame_drops", "pause"}
     for f in sessions:
         try:
             with open(os.path.join(data, "sessions", f), encoding="utf-8") as fh:
                 s = json.load(fh)
             valid_laps += sum(1 for l in s["laps"] if l["valid"])
+            if not (spoil_any & sc.events):
+                wrongly_invalid += sum(1 for l in s["laps"] if not l["valid"])
+            if "invalid_lap" in sc.events:
+                no_reason += sum(1 for l in s["laps"] if not l["valid"] and not l.get("why"))
             for l in s["laps"]:
                 if not (5 < l["time"] < 2000):
                     problems.append(f"odd lap time {l['time']}")
@@ -312,15 +402,28 @@ def run(idx, ui=True):
     expect_valid = 1 if sc.laps - 1 - len(spoiling & sc.events) >= 2 else 0
     if valid_laps < expect_valid and n >= limit:
         problems.append(f"no valid laps recorded in {sc.laps} laps")
+    if wrongly_invalid:
+        problems.append(f"{wrongly_invalid} clean lap(s) marked 'not counted' (line mode {sc.line_mode})")
+    if "invalid_lap" in sc.events and valid_laps + no_reason == 0:
+        pass
     race_done = sc.src.lap >= sc.laps and "finish_race" in sc.events and \
         not ({"practice", "qualify", "time_race", "session_restart", "track_switch"} & sc.events)
     if race_done and not e.last_rating:
         problems.append("race finished but no race rating")
-    per_lap = len([1 for p, t in said if p < 4]) / max(1, sc.src.lap + sc.laps_before_switch + 1)
-    if per_lap > 14:
-        problems.append(f"too chatty: {per_lap:.1f} messages per lap")
+    km = max(1.0, (sc.src.lap + sc.laps_before_switch + 1) * sc.src.L / 1000)
+    minutes = sc.reads / sc.hz / 60                       # whole session, across track switches
+    limit_pm = {"Full": 6.5, "Normal": 5.0, "Essentials": 2.5}[cfg["chatter"]]
+    per_min = len([1 for p, t in said if p < 3]) / max(1.0, minutes)
+    if minutes >= 3 and per_min > limit_pm and "practice_focus" not in sc.events:
+        problems.append(f"too chatty: {per_min:.1f} engineer messages per minute")
+    spots = len([1 for p, t in said if p == 4])
+    if spots / km > 6:
+        problems.append(f"spotter too busy: {spots / km:.1f} calls per km")
     shutil.rmtree(tmp, ignore_errors=True)
-    return {"idx": idx, "events": sorted(sc.events), "hz": sc.hz, "laps": sc.laps, "len": int(sc.src.L),
+    laps_driven = sc.src.lap + sc.laps_before_switch + 1
+    if slowest[0] > 0.150 or slow_count[0] > laps_driven + 2:
+        problems.append(f"slow: {slow_count[0]} readings over 30 ms, worst {slowest[0] * 1000:.0f} ms (would stutter)")
+    return {"slowest_ms": round(slowest[0] * 1000, 1), "idx": idx, "events": sorted(sc.events), "hz": sc.hz, "laps": sc.laps, "len": int(sc.src.L),
             "valid_laps": valid_laps, "msgs": len(said), "secs": round(time.time() - t0, 1),
             "problems": problems}
 
@@ -334,7 +437,7 @@ if __name__ == "__main__":
         out.append(r)
         flag = "OK " if not r["problems"] else "BUG"
         print(f"{flag} #{i:02d} {r['len']:>5}m {r['laps']}L {r['hz']}Hz valid={r['valid_laps']} msgs={r['msgs']:>3} "
-              f"{r['secs']:>5}s  {','.join(r['events'])}", flush=True)
+              f"{r['secs']:>5}s max {r['slowest_ms']:>5}ms  {','.join(r['events'])}", flush=True)
         for p in r["problems"][:3]:
             print("     ", p.strip().splitlines()[-1][:200], flush=True)
     json.dump(out, open(os.path.join(tempfile.gettempdir(), f"re_results_{b}.json"), "w"), indent=1)

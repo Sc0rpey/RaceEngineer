@@ -680,6 +680,13 @@ class Dashboard:
                 for n in r["notes"]:
                     t.insert("end", f"- {n}\n", "d")
             t.insert("end", "\n")
+        lost = [l for l in d.get("laps", []) if not l.get("valid") and l.get("why")]
+        if lost:
+            t.insert("end", "WHY LAPS DIDN'T COUNT\n", "h")
+            for l in lost[-8:]:
+                t.insert("end", f"Lap {l['n']}  {fmt(l['time'])}\n")
+                t.insert("end", f"   {l['why']}\n", "d")
+            t.insert("end", "\n")
         t.insert("end", "SETUP IDEAS\n", "h")
         for sev, issue, fix in d.get("setup", [])[:5]:
             t.insert("end", f"{issue}\n")

@@ -39,8 +39,19 @@ class LapBuffer:
         self.started_at_idx = None
         self.pit = False
         self.invalid = False
+        self.invalid_reason = None   # why this lap won't count (first reason wins)
+        self.invalid_idx = None      # where it happened (bin)
+        self.invalid_info = None     # details for the radio + the app
+        self.await_wrap = False      # lap counted just before the line: wait until we're over it
+        self.learn_queue = []        # corner data waiting to be learned (see Engineer)
         self.fuel_start = None
         self.wear_start = None
+
+    def invalidate(self, reason, idx=None):
+        if not self.invalid or self.invalid_reason is None:
+            self.invalid_reason = reason
+            self.invalid_idx = idx
+        self.invalid = True
 
     def add(self, tel):
         idx = int(tel.lap_dist / BIN)
@@ -84,6 +95,21 @@ class LapBuffer:
             if arr[i] is not None:
                 return arr[i]
         return None
+
+    def finalized_range(self, lo, hi):
+        """Like finalized(), but only fills the part of the lap between bins lo..hi
+        (much faster on long tracks - used for live corner coaching)."""
+        lo, hi = max(0, lo), min(self.n - 1, hi)
+        out = {}
+        for c in self.CHANNELS:
+            arr = [0.0] * self.n
+            arr[lo:hi + 1] = fill_gaps(self.data[c][lo:hi + 1])
+            out[c] = arr
+        t = out["t"]
+        for i in range(lo + 1, hi + 1):
+            if t[i] < t[i - 1]:
+                t[i] = t[i - 1]
+        return out
 
     def finalized(self):
         """Gap-filled copy of the lap (lists of floats)."""
@@ -166,8 +192,16 @@ def detect_corners(lap):
     # tight corners first; on flowing tracks with few of them, also count long sweepers
     for K_ON, min_turn in ((1 / 320.0, 15), (1 / 550.0, 25), (1 / 900.0, 30)):
         turns = _find_turns(kap, n, K_ON, min_turn)
-        if len(turns) >= 3:
+        if len(turns) >= 3 and max(t[1] - t[0] for t in turns) < n * 0.35:
             break
+    if len(turns) < 3 or max(t[1] - t[0] for t in turns) >= n * 0.35:
+        # unusual track (one endless bend, or only huge sweepers): use its own sharpest bits
+        ak = sorted(abs(q) for q in kap)
+        K_rel = ak[int(len(ak) * 0.8)]
+        if K_rel > 1 / 4000.0:
+            alt = _find_turns(kap, n, K_rel, 10)
+            if len(alt) > len(turns):
+                turns = alt
 
     corners = []
     for idx, (a0, a1, sgn) in enumerate(turns):
@@ -358,15 +392,23 @@ class TrackProfile:
 
     @property
     def ref_time(self):
-        return self.d["ref"]["lap_time"] if self.d["ref"] else None
+        r = self.d["ref"]
+        return r["lap_time"] if r and not r.get("provisional") else None
+
+    @property
+    def ref_provisional(self):
+        return bool(self.d["ref"] and self.d["ref"].get("provisional"))
 
     @property
     def corners(self):
         return self.d["corners"]
 
-    def set_reference(self, lap, lap_time):
+    def set_reference(self, lap, lap_time, provisional=False):
+        """provisional: an invalid lap used only to map the corners until the first clean lap."""
         r = {c: [round(x, 3) for x in lap[c]] for c in LapBuffer.CHANNELS}
         r["lap_time"] = lap_time
+        if provisional:
+            r["provisional"] = True
         r["date"] = time.strftime("%Y-%m-%d %H:%M")
         self.d["ref"] = r
         self._ref_cache = r

@@ -38,6 +38,8 @@ class SetupAnalyzer:
         self.lock_rear = 0
         self.laps = 0
         self.brake_bias = -1.0
+        self._lat_ref = None
+        self._calib_med = None
 
     # ------------------------------------------------------------------
     def update(self, tel):
@@ -69,10 +71,15 @@ class SetupAnalyzer:
             if s and a_steer > 0.03 and steer * yaw * s < 0:
                 self.counter[phase] += 1
 
-        if self.calib and len(self.lat_hist) > 200 and a_steer > 0.04:
-            lat_ref = sorted(self.lat_hist)[int(len(self.lat_hist) * 0.9)]
+        self._n = getattr(self, "_n", 0) + 1
+        if self._n % 60 == 0 and len(self.lat_hist) > 200:      # refresh ~once a second, not every reading
+            self._lat_ref = sorted(self.lat_hist)[int(len(self.lat_hist) * 0.9)]
+            if self.calib:
+                self._calib_med = stats.median(self.calib)
+        if self.calib and getattr(self, "_lat_ref", None) and a_steer > 0.04:
+            lat_ref = self._lat_ref
             if lat > 0.6 * lat_ref:
-                base = stats.median(self.calib)
+                base = self._calib_med if getattr(self, '_calib_med', None) else stats.median(self.calib)
                 if base > 0:
                     self.ratio[phase].append(abs(yaw) / (v * a_steer) / base)
 

@@ -207,7 +207,7 @@ def convert(s):
     t.time_remaining = s.session_time_remaining
     t.completed_laps = s.completed_laps
     t.lap_dist, t.lap_frac = s.lap_distance, s.lap_distance_fraction
-    t.lap_valid = s.current_lap_valid == 1
+    t.lap_valid = s.current_lap_valid != 0      # 1 valid, 0 invalid, -1 = game doesn't say
     t.lap_time_current = s.lap_time_current_self
     t.lap_time_previous = s.lap_time_previous_self
     t.lap_time_best = s.lap_time_best_self
