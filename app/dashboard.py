@@ -1747,6 +1747,12 @@ class Dashboard:
         self.b_sug_skip = tk.Button(brow, text="Suggest something else", command=self._skip_suggestion,
                                     bg=RAISED, fg=TXT, relief="flat", font=(FONT, 9), padx=12, bd=0, cursor="hand2")
         self.b_sug_skip.pack(side="left", padx=6)
+        self.b_sug_lock = tk.Button(brow, text="My car doesn't have this setting", command=self._lock_suggestion,
+                                    bg=RAISED, fg=TXT, relief="flat", font=(FONT, 9), padx=12, bd=0, cursor="hand2")
+        self.b_sug_lock.pack(side="left")
+        self.l_locks = tk.Label(inner, text="", fg=DIM, bg=CARD, font=(FONT, 8), anchor="w", cursor="hand2")
+        self.l_locks.pack(fill="x", pady=(6, 0))
+        self.l_locks.bind("<Button-1>", lambda ev: self._clear_locks())
         self.suggestion = None
         tk.Label(t, text="Or write your own change:", fg=DIM, bg=BG, font=(FONT, 9), anchor="w").pack(fill="x", pady=(6, 0))
         row = tk.Frame(t, bg=BG)
@@ -1781,6 +1787,11 @@ class Dashboard:
         state = "normal" if (sug and not pending) else "disabled"
         self.b_sug_ok.config(state=state)
         self.b_sug_skip.config(state=state)
+        self.b_sug_lock.config(state=state)
+        locks = sorted(self.e.car_locks(self.notes_profile))
+        from setup_analyzer import GROUP_NAMES
+        self.l_locks.config(text=("Not adjustable on this car: " + ", ".join(GROUP_NAMES.get(g, g) for g in locks)
+                                  + "   (click to reset)") if locks else "")
 
     def _accept_suggestion(self):
         if self.suggestion and self.notes_profile:
@@ -1788,6 +1799,17 @@ class Dashboard:
             d = self._load(self.selected)
             if d:
                 self._fill_notes(d)
+
+    def _lock_suggestion(self):
+        if self.suggestion and self.notes_profile:
+            self.e.lock_suggestion(self.notes_profile, self.suggestion)
+            self._show_suggestion()
+
+    def _clear_locks(self):
+        if self.notes_profile and messagebox.askyesno(
+                "Race Engineer", "Let the engineer suggest all settings again for this car?"):
+            self.e.set_car_lock(self.notes_profile, None, locked=False)
+            self._show_suggestion()
 
     def _skip_suggestion(self):
         if self.suggestion:

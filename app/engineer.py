@@ -11,7 +11,7 @@ import time
 from collections import deque
 
 from learner import BIN, LapBuffer, TrackProfile, DriverProfile, corner_metrics, kmh
-from setup_analyzer import SetupAnalyzer, suggest as setup_suggest
+from setup_analyzer import SetupAnalyzer, suggest as setup_suggest, GROUP as SETUP_GROUP, GROUP_NAMES
 from strategy import Strategy, say_time, tenths, CRIT, STRAT, COACH, CHAT
 from race_rating import RaceRater, spoken, text_block
 from spotter import Spotter
@@ -296,6 +296,7 @@ class Engineer:
         self.lap_boundary_t = -1e9
         self.boundary_matched = True
         self.setup.reset()
+        self.setup.locked = self.car_locks(os.path.basename(self.profile.path))
         self.strategy.reset()
         self.rater.reset()
         self.session_laps = []
@@ -1149,7 +1150,51 @@ class Engineer:
                     break
         history = list(self.load_notes().get(profile_file, []))
         history += [{"change_key": k, "delta": 1.0} for k in self.skipped_changes]
-        return setup_suggest(recs, history)
+        sug = setup_suggest(recs, history, self.car_locks(profile_file))
+        self.last_suggestion = (profile_file, sug) if sug else None
+        return sug
+
+    # settings a car doesn't have (you tell the engineer once, per car)
+    def _car_settings_path(self):
+        return os.path.join(self.data_dir, "car_settings.json")
+
+    def _car_of(self, profile_file):
+        m = re.search(r"__car(-?\d+)", profile_file or "")
+        return m.group(1) if m else None
+
+    def car_locks(self, profile_file):
+        car = self._car_of(profile_file)
+        try:
+            with open(self._car_settings_path(), "r", encoding="utf-8") as f:
+                return set(json.load(f).get(car, {}).get("locked", []))
+        except Exception:
+            return set()
+
+    def set_car_lock(self, profile_file, group, locked=True):
+        car = self._car_of(profile_file)
+        if car is None:
+            return
+        try:
+            with open(self._car_settings_path(), "r", encoding="utf-8") as f:
+                d = json.load(f)
+        except Exception:
+            d = {}
+        entry = d.setdefault(car, {"locked": []})
+        cur = set(entry.get("locked", []))
+        cur = (cur | {group}) if locked else (cur - {group} if group else set())
+        entry["locked"] = sorted(cur)
+        if self.profile and self._car_of(os.path.basename(self.profile.path)) == car:
+            entry["car"] = self.profile.d.get("car_name")
+            self.setup.locked = set(cur)
+        with open(self._car_settings_path(), "w", encoding="utf-8") as f:
+            json.dump(d, f, indent=1)
+
+    def lock_suggestion(self, profile_file, sug):
+        """'My car doesn't have that setting' -> never suggest that part of the setup for this car."""
+        group = SETUP_GROUP.get(sug["change_key"])
+        if group:
+            self.set_car_lock(profile_file, group)
+        return GROUP_NAMES.get(group, group)
 
     def skip_suggestion(self, change_key):
         self.skipped_changes.add(change_key)

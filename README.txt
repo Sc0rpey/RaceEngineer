@@ -166,6 +166,10 @@ THE APP (second screen)
   engineer says if it worked. If not, it suggests the next idea. You also
   hear the idea on the radio when you go to the garage, and with F10.
   You can still write your own change and press Save.
+  Car doesn't have that setting (e.g. no diff on a cup car)? Click "My car
+  doesn't have this setting" (or say "my car doesn't have that" on the
+  radio). The engineer never suggests that part of the setup again for
+  this car, on any track. Click the "Not adjustable" line to undo.
   After 3 clean laps the engineer tells you over the radio if it made you
   faster or slower and if the car's balance changed. All notes are kept
   per track + car with the verdict, so you build your own setup history.

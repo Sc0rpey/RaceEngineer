@@ -21,7 +21,8 @@ catch overtake pass attack get past chase car cars guy him he front ahead behind
 defend defending hold keep away closing gaining gap gaps position place p leader
 fuel tyre tyres tire tires wear grip laps lap left go remaining many much more how
 last best time times where losing lose lost improve faster quicker slower slow quick
-sector sectors corner corners turn box pit stop now setup understeer oversteer balance
+sector sectors corner corners turn box pit stop now setup understeer oversteer balance cant cannot change changed locked
+doesnt dont have no setting option
 rating summary doing going help ask question say again radio check engineer mate
 """.split()
 
@@ -43,6 +44,9 @@ def intent(text):
     t = normalise(text)
     if not t.strip():
         return None
+    if _has(t, "cant", "cannot", "locked", "doesnt", "dont") and (
+            _has(t, "change", "setting", "option") or (_has(t, "have") and _has(t, "that", "it", "this"))):
+        return "cant_change"
     if _has(t, "help", "ask", "question"):
         return "help"
     if _has(t, "weather", "forecast", "rain", "raining", "wet", "temperature", "conditions"):
@@ -89,7 +93,7 @@ def answer(e, text):
         fn = {"help": _help, "weather": _weather, "catch": _catch, "defend": _defend, "pace": _pace,
               "improve": _improve, "fuel": _fuel, "tyres": _tyres, "box": _box, "setup": _setup,
               "rating": _rating, "gap": _gap, "position": _position, "laps": _laps, "last": _last,
-              "best": _best, "radio": lambda e, tel: "Loud and clear."}.get(kind)
+              "best": _best, "radio": lambda e, tel: "Loud and clear.", "cant_change": _cant_change}.get(kind)
         if fn is None:
             return "Say again? Ask me about pace, gaps, the car ahead, fuel, tyres or the weather."
         return fn(e, tel)
@@ -293,6 +297,19 @@ def _box(e, tel):
     if e.strategy.box_reason:
         return f"Yes, box this lap. {e.strategy.box_reason}"
     return "No need to box, stay out."
+
+
+def _cant_change(e, tel):
+    last = getattr(e, "last_suggestion", None)
+    if not last:
+        return "No problem. Tell me in the app's Setup notes tab which settings your car doesn't have."
+    pf, sug = last
+    name = e.lock_suggestion(pf, sug)
+    nxt = e.setup_suggestion(pf)
+    txt = f"Got it, no {name} on this car, I won't suggest it again."
+    if nxt:
+        txt += f" Try this instead: {_plain(nxt['change'])}."
+    return txt
 
 
 def _plain(text):

@@ -212,6 +212,9 @@ class SetupAnalyzer:
 
         if not recs:
             recs.append((0, "Car looks balanced", "No clear setup problem found. Work on driving consistency."))
+        locked = getattr(self, "locked", set())
+        if locked:                                    # only what this car lets you change
+            recs = [(sev, issue, allowed_fix(issue, locked) or fix) for sev, issue, fix in recs]
         recs.sort(key=lambda r: -r[0])
         return recs
 
@@ -248,6 +251,26 @@ CHANGES = {
     "ducts_close": "Close the brake ducts one step",
 }
 
+# which part of the setup each change touches - so you can tell the engineer
+# "my car doesn't have that" and he never suggests it again for that car
+GROUP = {
+    "bias_rear": "brake_bias", "bias_front": "brake_bias",
+    "front_arb_soft": "arb", "front_arb_stiff": "arb", "rear_arb_soft": "arb", "rear_arb_stiff": "arb",
+    "front_wing_up": "wing", "rear_wing_up": "wing", "rear_wing_down": "wing",
+    "coast_up": "diff", "coast_down": "diff", "power_down": "diff",
+    "tc_up": "tc", "rear_springs_soft": "springs", "brake_pressure_down": "brake_pressure",
+    "camber_front_less": "camber", "camber_front_more": "camber",
+    "camber_rear_less": "camber", "camber_rear_more": "camber",
+    "press_front_down": "pressure", "press_front_up": "pressure",
+    "press_rear_down": "pressure", "press_rear_up": "pressure",
+    "ducts_open": "ducts", "ducts_close": "ducts",
+}
+GROUP_NAMES = {
+    "brake_bias": "brake bias", "arb": "anti-roll bars", "wing": "wings", "diff": "differential",
+    "tc": "traction control", "springs": "springs", "brake_pressure": "brake pressure",
+    "camber": "camber", "pressure": "tyre pressures", "ducts": "brake ducts",
+}
+
 PLANS = [   # (words in the issue, changes to try in order)
     (("entry", "understeer"), ["bias_rear", "front_arb_soft", "coast_down"]),
     (("mid", "understeer"), ["front_arb_soft", "rear_arb_stiff", "front_wing_up"]),
@@ -281,7 +304,19 @@ def plan_for(issue):
     return []
 
 
-def suggest(recs, history):
+def allowed_fix(issue, locked):
+    """What to change for this issue, using only settings the car has (None = no plan known)."""
+    keys = plan_for(issue)
+    if not keys:
+        return None
+    ok = [CHANGES[k] for k in keys if GROUP.get(k) not in locked]
+    if not ok:
+        return "Nothing on this car's setup can change that, so adapt your driving."
+    txt = ok[0] + "".join(f", or {c[0].lower()}{c[1:]}" for c in ok[1:3])
+    return txt + "."
+
+
+def suggest(recs, history, locked=()):
     """Picks the next thing to try.
     recs: setup recommendations (severity, issue, fix); history: earlier tries
     [{"change_key", "delta"}] on this track + car. Returns dict or None."""
@@ -294,7 +329,7 @@ def suggest(recs, history):
         if sev < 1:
             continue
         for key in plan_for(issue):
-            if key in bad or key in pending:
+            if key in bad or key in pending or GROUP.get(key) in locked:
                 continue
             tried_ok = any(h.get("change_key") == key and h.get("delta") is not None and h["delta"] < -0.1
                            for h in history)

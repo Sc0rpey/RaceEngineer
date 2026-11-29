@@ -387,6 +387,10 @@ def run(idx, ui=True):
         for tab in ("cmp", "board", "corners", "notes", "over"):
             try:
                 app._show_tab(tab)
+                if tab == "notes":
+                    app._lock_suggestion()
+                    app._show_suggestion()
+                    e.ask_text("my car doesn't have that setting")
                 if tab == "cmp":
                     app._draw_compare()
                     app.cmp_key = None
