@@ -207,3 +207,90 @@ class SetupAnalyzer:
             recs.append((0, "Car looks balanced", "No clear setup problem found. Work on driving consistency."))
         recs.sort(key=lambda r: -r[0])
         return recs
+
+
+# ----------------------------------------------------------------------------
+# Engineer's setup suggestions: ONE concrete change at a time, in order of
+# what usually helps most. If a change didn't work, the next one is offered.
+# ----------------------------------------------------------------------------
+CHANGES = {
+    "bias_rear": "Move the brake bias 1% to the rear",
+    "bias_front": "Move the brake bias 1% to the front",
+    "front_arb_soft": "Soften the front anti-roll bar one click",
+    "front_arb_stiff": "Stiffen the front anti-roll bar one click",
+    "rear_arb_soft": "Soften the rear anti-roll bar one click",
+    "rear_arb_stiff": "Stiffen the rear anti-roll bar one click",
+    "front_wing_up": "Add one click of front wing",
+    "rear_wing_up": "Add one click of rear wing",
+    "rear_wing_down": "Take one click of rear wing off",
+    "coast_up": "Raise the diff coast lock one step",
+    "coast_down": "Lower the diff coast lock one step",
+    "power_down": "Lower the diff power lock one step",
+    "tc_up": "Raise traction control one step",
+    "rear_springs_soft": "Soften the rear springs one click",
+    "brake_pressure_down": "Lower the brake pressure by 2-3%",
+    "camber_front_less": "Take 0.2 degrees of negative camber off the front",
+    "camber_front_more": "Add 0.2 degrees of negative camber at the front",
+    "camber_rear_less": "Take 0.2 degrees of negative camber off the rear",
+    "camber_rear_more": "Add 0.2 degrees of negative camber at the rear",
+    "press_front_down": "Lower the front tyre pressures by 2 kPa",
+    "press_front_up": "Raise the front tyre pressures by 2 kPa",
+    "press_rear_down": "Lower the rear tyre pressures by 2 kPa",
+    "press_rear_up": "Raise the rear tyre pressures by 2 kPa",
+    "ducts_open": "Open the brake ducts one step",
+    "ducts_close": "Close the brake ducts one step",
+}
+
+PLANS = [   # (words in the issue, changes to try in order)
+    (("entry", "understeer"), ["bias_rear", "front_arb_soft", "coast_down"]),
+    (("mid", "understeer"), ["front_arb_soft", "rear_arb_stiff", "front_wing_up"]),
+    (("exit", "understeer"), ["power_down", "front_arb_soft", "front_wing_up"]),
+    (("entry", "oversteer"), ["bias_front", "coast_up", "rear_arb_soft"]),
+    (("mid", "oversteer"), ["rear_arb_soft", "rear_wing_up", "front_arb_stiff"]),
+    (("exit", "oversteer"), ["tc_up", "rear_wing_up", "power_down", "rear_springs_soft"]),
+    (("wheelspin",), ["tc_up", "power_down", "rear_springs_soft"]),
+    (("front lock",), ["bias_rear", "brake_pressure_down"]),
+    (("rear lock",), ["bias_front", "coast_up"]),
+    (("front", "hot on the inside"), ["camber_front_less"]),
+    (("rear", "hot on the inside"), ["camber_rear_less"]),
+    (("front", "inside edge"), ["camber_front_more"]),
+    (("rear", "inside edge"), ["camber_rear_more"]),
+    (("front", "centres too hot"), ["press_front_down"]),
+    (("rear", "centres too hot"), ["press_rear_down"]),
+    (("front", "centres too cold"), ["press_front_up"]),
+    (("rear", "centres too cold"), ["press_rear_up"]),
+    (("front", "overheating"), ["press_front_down", "front_arb_soft"]),
+    (("rear", "overheating"), ["press_rear_down", "rear_arb_soft"]),
+    (("brakes overheating",), ["ducts_open"]),
+    (("brakes running cold",), ["ducts_close"]),
+]
+
+
+def plan_for(issue):
+    low = issue.lower()
+    for words, keys in PLANS:
+        if all(w in low for w in words):
+            return keys
+    return []
+
+
+def suggest(recs, history):
+    """Picks the next thing to try.
+    recs: setup recommendations (severity, issue, fix); history: earlier tries
+    [{"change_key", "delta"}] on this track + car. Returns dict or None."""
+    # tried and not clearly better -> move on to the next idea
+    done = {h["change_key"] for h in history if h.get("change_key") and h.get("result") is not None
+            and not (h.get("delta") is not None and h["delta"] < -0.1)}
+    bad = {h["change_key"] for h in history if h.get("change_key") and (h.get("delta") or 0) > 0.05} | done
+    pending = {h["change_key"] for h in history if h.get("change_key") and h.get("result") is None}
+    for sev, issue, _ in recs:
+        if sev < 1:
+            continue
+        for key in plan_for(issue):
+            if key in bad or key in pending:
+                continue
+            tried_ok = any(h.get("change_key") == key and h.get("delta") is not None and h["delta"] < -0.1
+                           for h in history)
+            change = CHANGES[key] + (" - one more step, it helped last time" if tried_ok else "")
+            return {"issue": issue, "change_key": key, "change": change, "severity": sev, "again": tried_ok}
+    return None

@@ -933,6 +933,25 @@ class Dashboard:
         tk.Label(t, text="Write what you changed in the garage (e.g. 'front anti-roll bar -2, rear wing +1'). "
                          "After 3 clean laps the engineer tells you if it helped.",
                  fg=DIM, bg=BG, font=(FONT, 9), anchor="w", justify="left", wraplength=900).pack(fill="x")
+        sugbox = tk.Frame(t, bg=CARD)
+        sugbox.pack(fill="x", pady=(8, 4))
+        tk.Frame(sugbox, bg=ACC, width=3).pack(side="left", fill="y")
+        inner = tk.Frame(sugbox, bg=CARD)
+        inner.pack(side="left", fill="x", expand=True, padx=12, pady=8)
+        tk.Label(inner, text="YOUR ENGINEER SUGGESTS", fg=ACC, bg=CARD, font=(FONTB, 8), anchor="w").pack(fill="x")
+        self.sug_label = tk.Label(inner, text="", fg=TXT, bg=CARD, font=(FONT, 11), anchor="w", justify="left",
+                                  wraplength=760)
+        self.sug_label.pack(fill="x", pady=(2, 6))
+        brow = tk.Frame(inner, bg=CARD)
+        brow.pack(fill="x")
+        self.b_sug_ok = tk.Button(brow, text="\u2713  I've made this change", command=self._accept_suggestion,
+                                  bg=ACC, fg="#000", relief="flat", font=(FONTB, 9), padx=12, bd=0, cursor="hand2")
+        self.b_sug_ok.pack(side="left")
+        self.b_sug_skip = tk.Button(brow, text="Suggest something else", command=self._skip_suggestion,
+                                    bg=RAISED, fg=TXT, relief="flat", font=(FONT, 9), padx=12, bd=0, cursor="hand2")
+        self.b_sug_skip.pack(side="left", padx=6)
+        self.suggestion = None
+        tk.Label(t, text="Or write your own change:", fg=DIM, bg=BG, font=(FONT, 9), anchor="w").pack(fill="x", pady=(6, 0))
         row = tk.Frame(t, bg=BG)
         row.pack(fill="x", pady=6)
         self.note_entry = tk.Text(row, height=3, bg=CARD, fg=TXT, insertbackground=TXT, relief="flat",
@@ -949,6 +968,35 @@ class Dashboard:
         self.notes_view.tag_configure("b", foreground=BAD)
         self.notes_profile = None
 
+    def _show_suggestion(self):
+        if not self.notes_profile:
+            return
+        sug = self.e.setup_suggestion(self.notes_profile)
+        self.suggestion = sug
+        pending = any(n.get("result") is None for n in self.e.load_notes().get(self.notes_profile, []))
+        if pending:
+            self.sug_label.config(text="Testing your last change - drive 3 clean laps and I'll tell you if it worked.")
+        elif sug:
+            again = "  (it helped before)" if sug.get("again") else ""
+            self.sug_label.config(text=f"{sug['change']}.\nWhy: {sug['issue'].lower()}.{again}")
+        else:
+            self.sug_label.config(text="No setup change needed right now - or drive a few clean laps so I can judge the car.")
+        state = "normal" if (sug and not pending) else "disabled"
+        self.b_sug_ok.config(state=state)
+        self.b_sug_skip.config(state=state)
+
+    def _accept_suggestion(self):
+        if self.suggestion and self.notes_profile:
+            self.e.accept_suggestion(self.notes_profile, self.suggestion)
+            d = self._load(self.selected)
+            if d:
+                self._fill_notes(d)
+
+    def _skip_suggestion(self):
+        if self.suggestion:
+            self.e.skip_suggestion(self.suggestion["change_key"])
+            self._show_suggestion()
+
     def _save_note(self):
         text = self.note_entry.get("1.0", "end").strip()
         if not text or not self.notes_profile:
@@ -963,6 +1011,7 @@ class Dashboard:
         self.notes_profile = d.get("profile")
         self.notes_title.config(text=f"{d['track']} - {d['layout']}   |   {d['car']}")
         notes = self.e.load_notes().get(self.notes_profile, [])
+        self._show_suggestion()
         v = self.notes_view
         v.config(state="normal")
         v.delete("1.0", "end")

@@ -114,7 +114,12 @@ THE APP (second screen)
 - COMPARE WITH A FRIEND: Compare laps > "Share my best lap" saves a small
   .relap file - send it to your friend (Discord etc.). They click
   "Import friend's lap" and can put your lap against theirs (and you theirs).
-- SETUP NOTES tab: write what you changed in the garage and press Save.
+- SETUP NOTES tab: "Your engineer suggests" shows ONE concrete setup change
+  to try (e.g. "Add one click of rear wing - why: exit oversteer"). Make it
+  in the garage, click "I've made this change", drive 3 clean laps and the
+  engineer says if it worked. If not, it suggests the next idea. You also
+  hear the idea on the radio when you go to the garage, and with F10.
+  You can still write your own change and press Save.
   After 3 clean laps the engineer tells you over the radio if it made you
   faster or slower and if the car's balance changed. All notes are kept
   per track + car with the verdict, so you build your own setup history.

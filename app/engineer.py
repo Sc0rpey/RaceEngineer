@@ -10,7 +10,7 @@ import time
 from collections import deque
 
 from learner import BIN, LapBuffer, TrackProfile, DriverProfile, corner_metrics, kmh
-from setup_analyzer import SetupAnalyzer
+from setup_analyzer import SetupAnalyzer, suggest as setup_suggest
 from strategy import Strategy, say_time, tenths, CRIT, STRAT, COACH, CHAT
 from race_rating import RaceRater, spoken, text_block
 from spotter import Spotter
@@ -38,6 +38,7 @@ class Engineer:
         self.focus = None
         self.session = None
         self.pending_note = None
+        self.skipped_changes = set()
         self.driver_name = cfg.get("driver_name") or "Me"
         self.notes_after = []
         self.last_balance = {}
@@ -231,6 +232,12 @@ class Engineer:
             self.say(self.summary_text(spoken=True), STRAT)
             self._write_session_report()
             self.save_session(final=True)
+            if self.profile and not self.pending_note:
+                sug = self.setup_suggestion(os.path.basename(self.profile.path))
+                if sug:
+                    self.ui["suggestion"] = sug
+                    self.say(f"Setup idea while you're in the garage: we have {sug['issue'].lower()}. "
+                             f"{sug['change']}. Log it in the app's Setup notes and I'll tell you if it worked.", STRAT)
             if self.profile:
                 self.profile.save()
             self.driver.save()
@@ -624,17 +631,45 @@ class Engineer:
                         laps = v
                         break
         if len(laps) < 3:
-            return None
+            here = [lt for lt, ok in self.session_laps if ok] if (
+                self.profile and os.path.basename(self.profile.path) == profile_file) else []
+            return min(here) if here else None
         return sorted(laps)[1]
 
-    def add_setup_note(self, profile_file, text, label=""):
+    def setup_suggestion(self, profile_file):
+        """The engineer's next setup idea for this track + car (one change), or None."""
+        recs = []
+        if self.profile and os.path.basename(self.profile.path) == profile_file and self.setup.laps >= 2:
+            recs = self.setup.recommendations()
+        else:
+            for p in sorted(glob.glob(os.path.join(self.data_dir, "sessions", "*.json")), reverse=True):
+                try:
+                    with open(p, "r", encoding="utf-8") as f:
+                        s = json.load(f)
+                except Exception:
+                    continue
+                if s.get("profile") == profile_file and s.get("setup"):
+                    recs = [tuple(r) for r in s["setup"]]
+                    break
+        history = list(self.load_notes().get(profile_file, []))
+        history += [{"change_key": k, "delta": 1.0} for k in self.skipped_changes]
+        return setup_suggest(recs, history)
+
+    def skip_suggestion(self, change_key):
+        self.skipped_changes.add(change_key)
+
+    def accept_suggestion(self, profile_file, sug):
+        text = f"{sug['change']}  (engineer's idea for: {sug['issue'].lower()})"
+        return self.add_setup_note(profile_file, text, change_key=sug["change_key"])
+
+    def add_setup_note(self, profile_file, text, label="", change_key=None):
         text = text.strip()
         if not text:
             return None
         notes = self.load_notes()
         note = {"date": time.strftime("%Y-%m-%d %H:%M"), "note": text, "label": label,
                 "baseline": self._baseline(profile_file), "balance_before": dict(self.last_balance),
-                "result": None}
+                "result": None, "change_key": change_key}
         notes.setdefault(profile_file, []).append(note)
         self._save_notes(notes)
         self.pending_note = (profile_file, len(notes[profile_file]) - 1)
@@ -909,6 +944,11 @@ class Engineer:
             if opp and opp[0][0] > 0.05:
                 text += f" Focus on {self.cn(opp[0][1])}, that's where the most time is."
             self.say(text, CRIT)
+        elif cmd == "setup" and self.profile and self.setup.laps >= 2 and \
+                self.setup_suggestion(os.path.basename(self.profile.path)):
+            self._refresh_setup()
+            sug = self.setup_suggestion(os.path.basename(self.profile.path))
+            self.say(f"Setup idea: {sug['issue']}. {sug['change']}. Log it in the app when you've done it.", CRIT)
         elif cmd == "setup":
             self._refresh_setup()
             recs = self.ui["setup"]
