@@ -120,8 +120,94 @@ def smooth(arr, w=3):
     return out
 
 
+CORNER_ALGO = 2
+
+
+def label_for(names, cid, short=False):
+    """"Turn 5" / "T5", or your own name like "Bus Stop"."""
+    name = str((names or {}).get(str(cid), "")).strip()
+    if not name:
+        return f"T{cid}" if short else f"Turn {cid}"
+    if name.isdigit() or (name[:-1].isdigit() and name[-1:].isalpha()):
+        return f"T{name}" if short else f"Turn {name}"
+    return name[:10] if short else name
+
+
 def detect_corners(lap):
-    """Finds corners in a lap: places where speed has a clear local minimum."""
+    """Finds every corner - braking corners AND flat-out ones - from the shape of
+    the line the car drove (its curvature), in driving order from the start line."""
+    x, z = lap.get("x"), lap.get("z")
+    if not x or not z or (max(x) - min(x)) + (max(z) - min(z)) < 50:
+        return _detect_by_speed(lap)
+    n = len(x)
+    xs, zs = smooth(x, 4), smooth(z, 4)
+    k = 4
+    th = [math.atan2(zs[min(n - 1, i + k)] - zs[max(0, i - k)], xs[min(n - 1, i + k)] - xs[max(0, i - k)])
+          for i in range(n)]
+    kap = [0.0] * n
+    for i in range(1, n):
+        d = th[i] - th[i - 1]
+        d = (d + math.pi) % (2 * math.pi) - math.pi
+        kap[i] = d / BIN
+    kap = smooth(kap, 6)
+    v, thr, brk = smooth(lap["v"], 3), lap["thr"], lap["brk"]
+
+    K_ON = 1 / 320.0
+    segs = []                                   # [start, end, sign]
+    i = 0
+    while i < n:
+        if abs(kap[i]) > K_ON:
+            sgn = 1 if kap[i] > 0 else -1
+            j = i
+            while j + 1 < n and kap[j + 1] * sgn > K_ON * 0.6:
+                j += 1
+            segs.append([i, j, sgn])
+            i = j + 1
+        else:
+            i += 1
+    merged = []                                 # join same-direction pieces < 30 m apart
+    for s in segs:
+        if merged and s[2] == merged[-1][2] and s[0] - merged[-1][1] < int(30 / BIN):
+            merged[-1][1] = s[1]
+        else:
+            merged.append(s)
+    turns = []
+    for s0, s1, sgn in merged:
+        dth = abs(sum(kap[s0:s1 + 1]) * BIN)
+        peak = max(abs(q) for q in kap[s0:s1 + 1])
+        if dth >= math.radians(15) and (peak >= 1 / 260.0 or dth >= math.radians(35)):
+            turns.append((s0, s1, sgn))
+
+    corners = []
+    for idx, (a0, a1, sgn) in enumerate(turns):
+        prev_end = turns[idx - 1][1] if idx else 0
+        next_start = turns[idx + 1][0] if idx + 1 < len(turns) else n - 1
+        back = max(prev_end, a0 - int(450 / BIN))
+        braked = max(brk[back:a1 + 1]) > 0.1
+        near = max(prev_end, a0 - int(150 / BIN))
+        lifted = min(thr[near:a1 + 1]) < 0.6
+        lo, hi = max(0, a0 - 10), min(n - 1, a1 + 10)
+        if braked or lifted:
+            apex = min(range(lo, hi + 1), key=lambda j: v[j])
+            s0 = max(range(back, apex + 1), key=lambda j: v[j])
+        else:
+            apex = max(range(a0, a1 + 1), key=lambda j: abs(kap[j]))
+            s0 = max(prev_end, a0 - int(50 / BIN))
+        fwd = min(next_start, a1 + int(300 / BIN))
+        lo1 = min(n - 2, max(apex + 3, a1))
+        hi1 = min(n - 1, max(lo1 + 1, fwd))
+        s1 = max(range(lo1, hi1 + 1), key=lambda j: v[j])
+        if s1 <= s0 + 3:
+            continue
+        corners.append({"id": len(corners) + 1, "s0": s0, "apex": apex, "s1": s1,
+                        "dir": "left" if sgn > 0 else "right",
+                        "flat": not braked and not lifted,
+                        "angle": round(math.degrees(abs(sum(kap[a0:a1 + 1]) * BIN)))})
+    return corners
+
+
+def _detect_by_speed(lap):
+    """Old method (no position data): places where speed has a clear local minimum."""
     v = smooth(lap["v"], 4)
     thr, brk = lap["thr"], lap["brk"]
     n = len(v)
@@ -136,7 +222,7 @@ def detect_corners(lap):
         vmax_before = max(v[back:i + 1])
         drop = vmax_before - v[i]
         braked = max(brk[back:i + 1]) > 0.1 or min(thr[back:i + 1]) < 0.6
-        if drop >= 2.5 and braked:        # at least ~9 km/h of slowing down
+        if drop >= 2.5 and braked:
             if apexes and i - apexes[-1] < int(60 / BIN):
                 if v[i] < v[apexes[-1]]:
                     apexes[-1] = i
@@ -150,7 +236,7 @@ def detect_corners(lap):
         hi = min(next_mid, a + int(350 / BIN))
         s0 = max(range(lo, a + 1), key=lambda j: v[j])
         s1 = max(range(a, hi + 1), key=lambda j: v[j])
-        corners.append({"id": k + 1, "s0": s0, "apex": a, "s1": s1})
+        corners.append({"id": k + 1, "s0": s0, "apex": a, "s1": s1, "flat": False})
     return corners
 
 
@@ -233,6 +319,14 @@ class TrackProfile:
             except Exception as e:
                 print(f"[profile] could not read {self.path}: {e}")
         self._ref_cache = None
+        if self.d.get("ref") and self.d.get("corner_algo") != CORNER_ALGO:
+            new = detect_corners(self.d["ref"])        # older version: find flat-out corners too
+            if new:
+                self.d["corners"] = new
+                self.d["corner_stats"] = {}
+                self.d["advice"] = {}
+                self.d["corner_names"] = {}
+            self.d["corner_algo"] = CORNER_ALGO
 
     # --- reference lap -------------------------------------------------------
     @property
@@ -265,12 +359,21 @@ class TrackProfile:
                 if not same:
                     self.d["corner_stats"] = {}
                     self.d["advice"] = {}
+                    self.d["corner_names"] = {}
                 self.d["corners"] = new
+                self.d["corner_algo"] = CORNER_ALGO
 
     def ref_ref_metrics(self, c):
         if not self.ref:
             return None
         return corner_metrics(self.ref, c)
+
+    # --- corner names (your own numbering, e.g. "5" or "Bus Stop") ------------
+    def corner_label(self, cid, short=False):
+        return label_for(self.d.get("corner_names"), cid, short)
+
+    def set_corner_name(self, cid, name):
+        self.d.setdefault("corner_names", {})[str(cid)] = name.strip()
 
     # --- learning -------------------------------------------------------------
     def corner_stat(self, cid):

@@ -14,6 +14,8 @@ import time
 import tkinter as tk
 
 import my_voice
+from learner import label_for
+from tkinter import filedialog, messagebox
 
 BG = "#0a0e13"
 SIDE = "#0e1319"
@@ -162,7 +164,8 @@ class Dashboard:
         tabbar = tk.Frame(main, bg=BG)
         tabbar.pack(fill="x", pady=(8, 0))
         self.tab_buttons = {}
-        for key, label in (("over", "Overview"), ("cmp", "Compare laps"), ("notes", "Setup notes")):
+        for key, label in (("over", "Overview"), ("cmp", "Compare laps"), ("corners", "Corners"),
+                           ("notes", "Setup notes")):
             b = tk.Button(tabbar, text=label, command=lambda k=key: self._show_tab(k), relief="flat",
                           bg=CARD, fg=TXT, activebackground=RAISED, activeforeground=TXT,
                           font=(FONTB, 9), padx=16, pady=5, bd=0, cursor="hand2")
@@ -205,6 +208,7 @@ class Dashboard:
         for c in (self.c_laps, self.c_prog, self.c_corn, self.c_rate):
             c.bind("<Configure>", lambda ev: self._schedule_redraw())
         self._build_compare(main)
+        self._build_corners(main)
         self._build_notes(main)
         self.tab = "over"
         self._show_tab("over")
@@ -388,7 +392,7 @@ class Dashboard:
         elif isinstance(self.rec_state, tuple):
             self.l_rec.config(text=self.rec_state[1])
         if ui.get("focus"):
-            lines.append(f"Practice: Turn {ui['focus']}")
+            lines.append(f"Practice: {self.e.cn(ui['focus'])}")
         self.l_live.config(text="\n".join(lines))
         if self.overlay:
             self._toggle_style(self.b_overlay, "In-game overlay", self.overlay.visible)
@@ -416,12 +420,12 @@ class Dashboard:
             menu.delete(0, "end")
             menu.add_command(label="Off", command=lambda: self._set_focus(None))
             for cid in ids:
-                menu.add_command(label=f"Turn {cid}", command=lambda c=cid: self._set_focus(c))
-        self.focus_var.set(f"Turn {self.e.focus}" if self.e.focus else "Off")
+                menu.add_command(label=self.e.cn(cid), command=lambda c=cid: self._set_focus(c))
+        self.focus_var.set(self.e.cn(self.e.focus) if self.e.focus else "Off")
 
     def _set_focus(self, cid):
         self.e.set_focus(cid)
-        self.focus_var.set(f"Turn {cid}" if cid else "Off")
+        self.focus_var.set(self.e.cn(cid) if cid else "Off")
 
     # ------------------------------------------------------------------ drawing
     def _schedule_redraw(self):
@@ -461,6 +465,7 @@ class Dashboard:
         if self.tab == "cmp":
             self._draw_compare()
         self._fill_notes(d)
+        self._fill_corners(d)
 
     def _frame(self, c, title):
         c.delete("all")
@@ -577,7 +582,7 @@ class Dashboard:
         worst = max(items, key=lambda kv: kv[1])[0]
         for i, (cid, v) in enumerate(items):
             y = top + i * rowh + rowh / 2
-            c.create_text(L - 8, y, text=f"T{cid}", anchor="e", fill=TXT, font=("Consolas", 9, "bold"))
+            c.create_text(L - 8, y, text=self._clabel(d, cid), anchor="e", fill=TXT, font=("Consolas", 9, "bold"))
             c.create_rectangle(L, y - rowh * 0.3, R, y + rowh * 0.3, fill=LINE, width=0)
             bw = (R - L) * max(0.0, v) / mx
             c.create_rectangle(L, y - rowh * 0.3, L + bw, y + rowh * 0.3,
@@ -633,7 +638,8 @@ class Dashboard:
     # ------------------------------------------------------------------ tabs
     def _show_tab(self, key):
         self.tab = key
-        for k, f in (("over", self.tab_over), ("cmp", self.tab_cmp), ("notes", self.tab_notes)):
+        for k, f in (("over", self.tab_over), ("cmp", self.tab_cmp), ("corners", self.tab_corners),
+                     ("notes", self.tab_notes)):
             if k == key:
                 f.pack(fill="both", expand=True)
             else:
@@ -641,6 +647,10 @@ class Dashboard:
             self.tab_buttons[k].config(bg=ACC if k == key else CARD, fg="#000" if k == key else TXT)
         if key == "cmp":
             self._draw_compare()
+
+    def _clabel(self, d, cid, short=True):
+        prof = self._profile_data(d.get("profile")) if d else None
+        return label_for((prof or {}).get("corner_names"), cid, short)
 
     def _profile_data(self, profile_file):
         path = os.path.join(os.path.dirname(self.dir), profile_file or "")
@@ -662,6 +672,10 @@ class Dashboard:
             m.pack(side="left", padx=6)
             menus.append(m)
         self.menu_a, self.menu_b = menus
+        for text, cmd in (("\u2913  Import friend's lap", self._import_lap), ("\u2912  Share my best lap", self._share_lap)):
+            b = tk.Button(bar, text=text, command=cmd, bg=CARD, fg=TXT, activebackground=RAISED,
+                          activeforeground=TXT, relief="flat", font=(FONT, 9), padx=10, bd=0, cursor="hand2")
+            b.pack(side="right", padx=(6, 0))
         self.cmp_info = tk.Label(t, text="", fg=TXT, bg=BG, font=(FONT, 10), anchor="w", justify="left")
         self.cmp_info.pack(fill="x")
         self.c_cmp = tk.Canvas(t, bg=CARD, highlightthickness=0, height=520)
@@ -671,7 +685,8 @@ class Dashboard:
         self.cmp_key = None
 
     def _refresh_compare_choices(self, d):
-        key = (d.get("id"), len(d["laps"]))
+        friends = self.e.friend_laps(d["track"], d["layout"])
+        key = (d.get("id"), len(d["laps"]), len(friends))
         if key == self.cmp_key:
             return
         self.cmp_key = key
@@ -679,6 +694,9 @@ class Dashboard:
         prof = self._profile_data(d.get("profile"))
         if prof and prof.get("ref"):
             ch[f"All-time best  {fmt(prof['ref']['lap_time'])}"] = ("ref", None)
+        for fl in friends:
+            other = fl.get("car_id") not in (None, d.get("car_id"))
+            ch[f"{fl['driver']}  {fmt(fl['lap_time'])}" + ("  (other car)" if other else "")] = ("friend", fl["_path"])
         sid = d.get("id")
         for l in d["laps"]:
             if l.get("trace"):
@@ -709,6 +727,12 @@ class Dashboard:
         if kind == "lap":
             sid, n = ref
             return self._load(os.path.join(self.dir, sid, f"lap_{n}.json"))
+        if kind == "friend":
+            fl = self._load(ref)
+            if fl:
+                fl = dict(fl)
+                fl.setdefault("bin", 4.0)
+            return fl
         if kind == "ref":
             d = self._load(self.selected)
             prof = self._profile_data(d.get("profile")) if d else None
@@ -755,7 +779,9 @@ class Dashboard:
             i = cn["apex"] * 2.0 / binm
             if 0 <= i < n:
                 c.create_line(X(i), 8, X(i), h - 20, fill=LINE, dash=(2, 4))
-                c.create_text(X(i), h - 10, text=f"T{cn['id']}", fill=DIM, font=("Consolas", 8))
+                lab = label_for(prof.get("corner_names"), cn["id"], True)
+                c.create_text(X(i), h - 10, text=lab + (" \u2022" if cn.get("flat") else ""),
+                              fill=GOOD if cn.get("flat") else DIM, font=("Consolas", 8))
 
         def panel(box, series, lo, hi, colors, fill=False, zero=None, fmt_tick=None):
             y0, y1, title = box
@@ -795,10 +821,109 @@ class Dashboard:
             lose = max(per, key=lambda x: x[1])
             gain = min(per, key=lambda x: x[1])
             if lose[1] > 0.02:
-                txt += f"   Loses most in T{lose[0]} ({lose[1]:+.2f}s)."
+                txt += f"   Loses most in {label_for(prof.get('corner_names'), lose[0], True)} ({lose[1]:+.2f}s)."
             if gain[1] < -0.02:
-                txt += f"   Gains most in T{gain[0]} ({gain[1]:+.2f}s)."
+                txt += f"   Gains most in {label_for(prof.get('corner_names'), gain[0], True)} ({gain[1]:+.2f}s)."
         self.cmp_info.config(text=txt)
+
+    def _share_lap(self):
+        d = self._load(self.selected) if self.selected else None
+        if not d:
+            return
+        name = f"{self.e.driver_name}_{d['track']}_{d['layout']}".replace(" ", "_")
+        path = filedialog.asksaveasfilename(title="Save your best lap to send to a friend",
+                                            initialfile=f"{name}.relap", defaultextension=".relap",
+                                            filetypes=[("Race Engineer lap", "*.relap")])
+        if not path:
+            return
+        try:
+            lap = self.e.export_best_lap(d["profile"], path)
+            messagebox.showinfo("Race Engineer", f"Saved your best lap ({fmt(lap['lap_time'])}).\n\n"
+                                "Send this file to your friend. They open Compare laps > Import friend's lap.")
+        except Exception as ex:
+            messagebox.showerror("Race Engineer", f"Couldn't save the lap: {ex}")
+
+    def _import_lap(self):
+        path = filedialog.askopenfilename(title="Open your friend's lap",
+                                          filetypes=[("Race Engineer lap", "*.relap"), ("All files", "*.*")])
+        if not path:
+            return
+        try:
+            lap = self.e.import_lap(path)
+        except Exception as ex:
+            messagebox.showerror("Race Engineer", f"Couldn't open that lap: {ex}")
+            return
+        msg = f"Added {lap['driver']}'s lap: {lap['track']} - {lap['layout']}, {fmt(lap['lap_time'])}."
+        d = self._load(self.selected) if self.selected else None
+        if d and (d["track"], d["layout"]) == (lap["track"], lap["layout"]):
+            self.cmp_key = None
+            self._refresh_compare_choices(d)
+            nm = next((k for k, v in self.cmp_choices.items() if v[0] == "friend" and lap["driver"] in k), None)
+            if nm:
+                self.cmp_b.set(nm)
+                self._draw_compare()
+        else:
+            msg += "\nPick a session on that track to compare."
+        messagebox.showinfo("Race Engineer", msg)
+
+    # ------------------------------------------------------------------ corners (your own names)
+    def _build_corners(self, main):
+        t = self.tab_corners = tk.Frame(main, bg=BG)
+        self.corners_title = tk.Label(t, text="", fg=TXT, bg=BG, font=(FONTB, 11), anchor="w")
+        self.corners_title.pack(fill="x", pady=(10, 2))
+        tk.Label(t, text="The engineer numbers corners in driving order. Type the real number (e.g. 5) "
+                         "or a name (e.g. Bus Stop) - used on the radio, overlay and graphs. "
+                         "Green = flat out.", fg=DIM, bg=BG, font=(FONT, 9), anchor="w", justify="left",
+                 wraplength=900).pack(fill="x")
+        self.corner_rows = tk.Frame(t, bg=BG)
+        self.corner_rows.pack(fill="both", expand=True, pady=8)
+        tk.Button(t, text="Save corner names", command=self._save_corner_names, bg=ACC, fg="#000",
+                  relief="flat", font=(FONTB, 10), padx=16, pady=4, bd=0).pack(anchor="w")
+        self.corner_entries = {}
+        self.corners_key = None
+
+    def _fill_corners(self, d):
+        prof = self._profile_data(d.get("profile"))
+        key = (d.get("profile"), len((prof or {}).get("corners", [])), json.dumps((prof or {}).get("corner_names", {})))
+        if key == self.corners_key:
+            return
+        self.corners_key = key
+        self.corners_title.config(text=f"{d['track']} - {d['layout']}   |   {d['car']}")
+        for w in self.corner_rows.winfo_children():
+            w.destroy()
+        self.corner_entries = {}
+        corners = (prof or {}).get("corners", [])
+        if not corners:
+            tk.Label(self.corner_rows, text="Drive one clean lap here and the corners appear.", fg=DIM, bg=BG,
+                     font=(FONT, 10)).pack(anchor="w")
+            return
+        names = (prof or {}).get("corner_names", {})
+        cols = 2 if len(corners) > 10 else 1
+        per = (len(corners) + cols - 1) // cols
+        for i, cn in enumerate(corners):
+            row = tk.Frame(self.corner_rows, bg=CARD)
+            row.grid(row=i % per, column=i // per, sticky="we", padx=(0, 10), pady=2)
+            flat = cn.get("flat")
+            tk.Label(row, text=f"#{cn['id']:<2}", fg=GOOD if flat else ACC, bg=CARD, font=("Consolas", 10, "bold"),
+                     width=4).pack(side="left", padx=(8, 0))
+            info = f"{cn['apex'] * 2:>5.0f} m   {cn.get('dir', ''):<5} {cn.get('angle', '')}\u00b0   " + \
+                   ("flat out" if flat else "braking")
+            tk.Label(row, text=info, fg=DIM, bg=CARD, font=("Consolas", 9), width=30, anchor="w").pack(side="left")
+            ent = tk.Entry(row, bg=RAISED, fg=TXT, insertbackground=TXT, relief="flat", font=(FONT, 10), width=14)
+            ent.insert(0, names.get(str(cn["id"]), ""))
+            ent.pack(side="left", padx=8, pady=4)
+            self.corner_entries[cn["id"]] = ent
+        self.corner_profile = d.get("profile")
+
+    def _save_corner_names(self):
+        if not self.corner_entries:
+            return
+        names = {cid: e.get() for cid, e in self.corner_entries.items()}
+        if self.e.set_corner_names(self.corner_profile, names):
+            self.cache.pop(os.path.join(os.path.dirname(self.dir), self.corner_profile), None)
+            self.corners_key = None
+            self._redraw()
+            messagebox.showinfo("Race Engineer", "Corner names saved.")
 
     # ------------------------------------------------------------------ setup notes
     def _build_notes(self, main):

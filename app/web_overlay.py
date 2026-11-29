@@ -122,7 +122,7 @@ function draw() {
     rect(SPAN - 82, 6, 80, 24, good ? "rgba(34,197,94,0.16)" : "rgba(239,68,68,0.16)");
     text((u.delta >= 0 ? "+" : "") + u.delta.toFixed(2), SPAN - 10, 24, "bold 18px Consolas, monospace", good ? "#22c55e" : "#ef4444", "right");
   }
-  if (u.corner) text(`TURN ${u.corner}` + (u.ref_min ? `   BEST MIN ${Math.round(u.ref_min)}` : ""), SPAN - 10, 46, "600 10px Segoe UI", "#f5b301", "right");
+  if (u.corner) text((u.corner_label || ("T" + u.corner)).toUpperCase() + (u.ref_min ? `   BEST MIN ${Math.round(u.ref_min)}` : ""), SPAN - 10, 46, "600 10px Segoe UI", "#f5b301", "right");
   drawMap();
 }
 
@@ -207,7 +207,7 @@ class WebOverlay:
             mp = list(e.map_points)[::2]
         except RuntimeError:
             mp = []
-        keys = ("msg", "status", "track", "car", "speed", "gear", "delta", "corner", "ref_min",
+        keys = ("msg", "status", "track", "car", "speed", "gear", "delta", "corner", "corner_label", "ref_min",
                 "fuel_laps", "tyre", "lap", "laps_total", "cmp", "coaching", "muted")
         ui = {k: e.ui.get(k) for k in keys}
         p = e.profile

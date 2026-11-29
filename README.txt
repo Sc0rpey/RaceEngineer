@@ -107,6 +107,13 @@ THE APP (second screen)
 - COMPARE LAPS tab: pick any two laps (or your all-time best) and see the
   time gap along the whole lap, speed, throttle and brake on top of each
   other, with the corners marked - and where you gain or lose time.
+- CORNERS tab: every corner the engineer found, braking AND flat-out ones
+  (green), in driving order. Type the real corner number (e.g. 5) or a
+  name (e.g. Bus Stop) once per track - the radio, overlay and graphs then
+  use your names.
+- COMPARE WITH A FRIEND: Compare laps > "Share my best lap" saves a small
+  .relap file - send it to your friend (Discord etc.). They click
+  "Import friend's lap" and can put your lap against theirs (and you theirs).
 - SETUP NOTES tab: write what you changed in the garage and press Save.
   After 3 clean laps the engineer tells you over the radio if it made you
   faster or slower and if the car's balance changed. All notes are kept

@@ -21,6 +21,7 @@ from voice import Voice  # noqa: E402
 from inputs import InputWatcher, find_buttons  # noqa: E402
 
 DEFAULT_CFG = {
+    "driver_name": "",                # your name on shared laps (empty = your RaceRoom name)
     "voice_preset": "Max",            # Max, Jack (male) | Sophie, Mia (female) | ARIA (AI) | My Voice  - F5 cycles
     "speaking_style": True,           # pace, pauses and tone learned from your example recordings (style.json)
     "builtin_voices": True,           # app's own voices (downloaded once); False = Windows voices

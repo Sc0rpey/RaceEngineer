@@ -4,6 +4,7 @@ The race engineer brain: takes live telemetry, learns, and decides what to say.
 import glob
 import json
 import os
+import re
 import random
 import time
 from collections import deque
@@ -37,6 +38,7 @@ class Engineer:
         self.focus = None
         self.session = None
         self.pending_note = None
+        self.driver_name = cfg.get("driver_name") or "Me"
         self.notes_after = []
         self.last_balance = {}
         self.car_names = self._load_car_names()
@@ -111,6 +113,12 @@ class Engineer:
         self.voice.say(text, prio)
         return True
 
+    def cn(self, cid, short=False):
+        """Corner name as you set it in the app (e.g. "Turn 5" or "Bus Stop")."""
+        if self.profile:
+            return self.profile.corner_label(cid, short)
+        return f"T{cid}" if short else f"Turn {cid}"
+
     def _spot(self, text, prio):
         self.voice.say(text, prio)       # spotter calls skip the message log on the overlay
 
@@ -129,6 +137,8 @@ class Engineer:
         self.inactive_since = None
         self.ui["status"] = "driving"
 
+        if tel.player_name and not self.cfg.get("driver_name"):
+            self.driver_name = tel.player_name
         key = (tel.track, tel.layout, tel.car_id)
         if key != self.key or self.buf is None:
             self._new_session(tel, key)
@@ -278,7 +288,7 @@ class Engineer:
                 if self.focus:
                     if cid == self.focus:
                         if m["offtrack"]:
-                            self.say(f"Turn {cid}, off track. Reset and try again.", STRAT)
+                            self.say(f"{self.cn(cid)}, off track. Reset and try again.", STRAT)
                         else:
                             self._coach_corner(tel, c, m, best_m, loss, practice=True)
                 elif self.coaching and not m["offtrack"]:
@@ -304,7 +314,7 @@ class Engineer:
     def _coach_corner(self, tel, c, m, best, loss, practice=False):
         """best = how you drove this corner on your fastest pass through it."""
         cid = c["id"]
-        name = f"Turn {cid}"
+        name = self.cn(cid)
         t = tel.t
         p = self.profile
         cands = []   # (score, kind, text)
@@ -324,7 +334,12 @@ class Engineer:
             cands.append((0.4, "lockup", f"Rear lock-up into {name}. Be gentler on the initial brake application."))
         if m["wheelspin"]:
             cands.append((0.35, "spin", f"Wheelspin out of {name}. Be more progressive with the throttle."))
-        if m["coast_m"] > 25:
+        if c.get("flat") and (best is None or (best.get("brake_point_m") is None and best.get("lift_point_m") is None)):
+            if m.get("brake_point_m") is not None:
+                cands.append((0.5, "flat_brake", f"{name} is flat out. You touched the brakes there, keep your foot in."))
+            elif m.get("lift_point_m") is not None:
+                cands.append((0.4, "flat_lift", f"{name} is flat out. You lifted, trust the grip and stay on the power."))
+        if m["coast_m"] > 25 and not c.get("flat"):
             cands.append((0.1 + m["coast_m"] / 200, "coast",
                           f"{name}, you're coasting about {m['coast_m']:.0f} metres. Go straight from brake to throttle."))
         if m["throttle_lifts"]:
@@ -476,7 +491,7 @@ class Engineer:
             text = f"{say_time(lap_time)}, {tenths(delta)} off your best."
             worst = self._worst_corner_this_lap()
             if worst and worst[1] > 0.12:
-                text += f" Most time lost in Turn {worst[0]}, {tenths(worst[1])}."
+                text += f" Most time lost in {self.cn(worst[0])}, {tenths(worst[1])}."
             self._lap_say(text, CHAT, "laptime", 5)
         else:
             self._lap_say(f"{say_time(lap_time)}, lap not counted.", CHAT, "laptime", 5)
@@ -496,6 +511,83 @@ class Engineer:
             p.save()
             self.driver.save()
         self._refresh_setup()
+
+    # ------------------------------------------------------------------ corner names
+    def _profile_file(self, profile_file):
+        return os.path.join(self.data_dir, profile_file)
+
+    def set_corner_names(self, profile_file, names):
+        """names: {corner id: "5" / "Bus Stop" / ""} - saved for that track + car."""
+        if self.profile and os.path.basename(self.profile.path) == profile_file:
+            for cid, nm in names.items():
+                self.profile.set_corner_name(cid, nm)
+            self.profile.save()
+            return True
+        path = self._profile_file(profile_file)
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                d = json.load(f)
+            cn = d.setdefault("corner_names", {})
+            for cid, nm in names.items():
+                cn[str(cid)] = nm.strip()
+            with open(path + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(d, f, separators=(",", ":"))
+            os.replace(path + ".tmp", path)
+            return True
+        except Exception as ex:
+            print("[corners] could not save names:", ex)
+            return False
+
+    # ------------------------------------------------------------------ share laps with friends
+    LAP_FORMAT = "race-engineer-lap"
+
+    def export_best_lap(self, profile_file, dest_path):
+        """Writes your best lap on that track + car to a small file you can send a friend."""
+        if self.profile and os.path.basename(self.profile.path) == profile_file:
+            self.profile.save()
+        with open(self._profile_file(profile_file), "r", encoding="utf-8") as f:
+            d = json.load(f)
+        r = d.get("ref")
+        if not r:
+            raise ValueError("No clean lap on this track and car yet.")
+        lap = {"format": self.LAP_FORMAT, "version": 1, "driver": self.driver_name,
+               "track": d["track"], "layout": d["layout"], "car": d.get("car_name"), "car_id": d.get("car_id"),
+               "lap_time": r["lap_time"], "date": r.get("date"), "bin": BIN * 2,
+               "v": [round(x * 3.6, 1) for x in r["v"][::2]], "thr": r["thr"][::2], "brk": r["brk"][::2],
+               "steer": r["steer"][::2], "t": r["t"][::2], "gear": r["gear"][::2],
+               "x": r["x"][::2], "z": r["z"][::2]}
+        with open(dest_path, "w", encoding="utf-8") as f:
+            json.dump(lap, f, separators=(",", ":"))
+        return lap
+
+    def import_lap(self, src_path):
+        with open(src_path, "r", encoding="utf-8") as f:
+            lap = json.load(f)
+        need = ("track", "layout", "lap_time", "v", "thr", "brk", "t")
+        if lap.get("format") != self.LAP_FORMAT or not all(k in lap for k in need):
+            raise ValueError("That isn't a Race Engineer lap file.")
+        if not (isinstance(lap["v"], list) and len(lap["v"]) == len(lap["t"]) and len(lap["v"]) > 50):
+            raise ValueError("The lap file is damaged.")
+        lap["driver"] = str(lap.get("driver") or "Friend")[:30]
+        folder = os.path.join(self.data_dir, "friends")
+        os.makedirs(folder, exist_ok=True)
+        safe = re.sub(r"[^A-Za-z0-9]+", "_", f"{lap['driver']}_{lap['track']}_{lap['layout']}_{lap.get('car_id', '')}")
+        with open(os.path.join(folder, safe[:80] + ".json"), "w", encoding="utf-8") as f:
+            json.dump(lap, f, separators=(",", ":"))
+        return lap
+
+    def friend_laps(self, track, layout):
+        out = []
+        for p in glob.glob(os.path.join(self.data_dir, "friends", "*.json")):
+            try:
+                with open(p, "r", encoding="utf-8") as f:
+                    lap = json.load(f)
+            except Exception:
+                continue
+            if lap.get("track") == track and lap.get("layout") == layout:
+                lap["_path"] = p
+                out.append(lap)
+        return sorted(out, key=lambda l: l["lap_time"])
 
     # ------------------------------------------------------------------ setup notes
     def notes_path(self):
@@ -653,7 +745,7 @@ class Engineer:
         self.focus = cid
         self.ui["focus"] = cid
         if cid:
-            self.say(f"Practice mode, Turn {cid}. I'll only talk about Turn {cid}, "
+            self.say(f"Practice mode, {self.cn(cid)}. I'll only talk about {self.cn(cid)}, "
                      f"with your time through it every lap.", CRIT)
         else:
             self.say("Practice mode off. Back to normal coaching.", CRIT)
@@ -744,7 +836,7 @@ class Engineer:
         opp = [o for o in self.opportunities(2) if o[0] > 0.03]
         if opp:
             parts.append("The most time to find is in " +
-                         " and ".join(f"Turn {cid}, about {tenths(l)}" for l, cid, _ in opp) + ".")
+                         " and ".join(f"{self.cn(cid)}, about {tenths(l)}" for l, cid, _ in opp) + ".")
         style = self.driver.d["style"]
         if style.get("coast_m", 0) > 12:
             parts.append("General habit: you coast between brake and throttle. Overlap them more.")
@@ -768,7 +860,7 @@ class Engineer:
                     continue
                 cons = p.corner_consistency(cid)
                 mm = st["metrics"]
-                lines.append(f"  Turn {cid:>2}: loss {st['loss_ema']:+.2f}s  "
+                lines.append(f"  {self.cn(int(cid)):<12}: loss {st['loss_ema']:+.2f}s  "
                              f"+/-{(cons or 0):.2f}s  min speed {mm.get('min_speed', 0):.0f} km/h  "
                              f"coast {mm.get('coast_m', 0):.0f} m")
             lines += ["", "Setup suggestions:"]
@@ -781,7 +873,8 @@ class Engineer:
 
     def _race_finished(self, tel):
         p = self.profile
-        r = self.rater.finish(tel, p.ref_time if p else None, self.opportunities(3), self.driver.d["style"])
+        r = self.rater.finish(tel, p.ref_time if p else None, self.opportunities(3), self.driver.d["style"],
+                              label=self.cn)
         self.last_rating = r
         self.ui["rating"] = text_block(r)
         if self.session:
@@ -814,7 +907,7 @@ class Engineer:
             text = self.strategy.status_text(tel)
             opp = self.opportunities(1)
             if opp and opp[0][0] > 0.05:
-                text += f" Focus on Turn {opp[0][1]}, that's where the most time is."
+                text += f" Focus on {self.cn(opp[0][1])}, that's where the most time is."
             self.say(text, CRIT)
         elif cmd == "setup":
             self._refresh_setup()
@@ -892,6 +985,7 @@ class Engineer:
         ui["gear"] = tel.gear
         ui["delta"] = tel.delta_best
         ui["corner"] = corner["id"] if corner else None
+        ui["corner_label"] = self.cn(corner["id"], short=True) if corner else None
         ui["ref_min"] = None
         if corner and p.ref:
             ui["ref_min"] = kmh(min(p.ref["v"][corner["s0"]:corner["s1"] + 1]))

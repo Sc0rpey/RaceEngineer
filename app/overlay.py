@@ -281,7 +281,8 @@ class Overlay:
             c.coords(self.delta_box, 0, 0, 0, 0)
         cor = ui.get("corner")
         rm = ui.get("ref_min")
-        c.itemconfigure(self.t_corner, text=(f"TURN {cor}   BEST MIN {rm:.0f}" if cor and rm else (f"TURN {cor}" if cor else "")))
+        lab = (ui.get("corner_label") or (f"T{cor}" if cor else "")).upper()
+        c.itemconfigure(self.t_corner, text=(f"{lab}   BEST MIN {rm:.0f}" if cor and rm else lab))
 
         if self.view == "rating":
             c.itemconfigure(self.setup_txt, text=ui.get("rating") or

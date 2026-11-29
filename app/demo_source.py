@@ -191,7 +191,7 @@ class DemoSource:
         elif dv2 > 0.05:
             tel.throttle = 1.0
         else:
-            tel.throttle = 0.55
+            tel.throttle = 1.0 if v > 55 else 0.55
         k = self.kappa[i]
         lat_ratio = min(1.0, v * v * abs(k) / 22.0)
         tel.steer = max(-1, min(1, k * 2.7 / 0.35 * (1 + 0.9 * lat_ratio ** 2)))  # understeery car

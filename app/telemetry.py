@@ -108,6 +108,7 @@ class Telemetry:
     incident_points: int = -1
     best_leader_class: float = -1.0
     others_in_pit: int = 0
+    player_name: str = ""
     # cars directly ahead / behind in the standings
     ahead_name: str = ""
     ahead_last: float = -1.0
@@ -259,6 +260,7 @@ def convert(s):
     t.pen_stop_go = s.penalties.stop_and_go
     t.cut_warnings = s.cut_track_warnings
     t.finish_status = s.finish_status
+    t.player_name = cstr(s.player_name)
     t.incident_points = s.incident_points
     t.best_leader_class = s.lap_time_best_leader_class
     n = max(0, min(s.num_cars, len(s.all_drivers_data_1)))

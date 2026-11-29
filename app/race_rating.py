@@ -136,7 +136,7 @@ class RaceRater:
             self.lap_times.append((lap_time, valid))
 
     # ------------------------------------------------------------------
-    def finish(self, tel, personal_best, opportunities, style):
+    def finish(self, tel, personal_best, opportunities, style, label=lambda c: f"Turn {c}"):
         self.done = True
         for ep, lst in ((self._att, self.attacks), (self._def, self.defences)):
             if ep and tel.t - ep[0] > 5:
@@ -221,7 +221,7 @@ class RaceRater:
             if k == "pace":
                 if opportunities:
                     l, cid, _ = opportunities[0]
-                    tips.append(f"Pace: most time is in Turn {cid} (about {l:.2f}s a lap). "
+                    tips.append(f"Pace: most time is in {label(cid)} (about {l:.2f}s a lap). "
                                 f"Do a practice run focusing only on that corner.")
                 else:
                     tips.append("Pace: practise alone and chase your best lap; aim for race laps within 1% of it.")
@@ -263,7 +263,7 @@ class RaceRater:
         if len(tips) < 3 and opportunities and not any(t.startswith("Pace") for t in tips):
             l, cid, _ = opportunities[0]
             if l > 0.08:
-                tips.append(f"Next step for pace: Turn {cid} is where you lose the most (about {l:.2f}s a lap).")
+                tips.append(f"Next step for pace: {label(cid)} is where you lose the most (about {l:.2f}s a lap).")
         if not tips:
             tips.append("Great race. Next step: start further up the grid - work on qualifying pace.")
 
