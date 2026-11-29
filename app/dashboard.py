@@ -457,6 +457,13 @@ class Dashboard:
         self._toggle_style(self.b_cloud, "Online leaderboard", self.e.cloud_enabled())
         if getattr(self, "tab", "") == "board":
             self._refresh_people()
+        rep = getattr(self.e, "cloud_report", None)
+        if getattr(self, "resend_wait", None) and rep and rep[0] >= self.resend_wait:
+            self.resend_wait = None
+            lines = rep[2] or ["Nothing to send - drive a clean lap first."]
+            messagebox.showinfo("Leaderboard", f"Sent as '{rep[1]}':\n\n" + "\n".join(lines[:20]) +
+                                "\n\n(If your name is wrong, set it under Settings.)")
+            self._load_board()
         self.b_chat.config(text=f"\u25d0  Radio level: {self.e.chatter}")
         for key, sc in getattr(self, "vol_scales", {}).items():
             want = int(self.cfg.get(key, 100))
@@ -1556,6 +1563,7 @@ class Dashboard:
             messagebox.showinfo("Race Engineer", "Switch on 'Online leaderboard' on the left first.")
             return
         self.e.cloud_status = "Sending all your best laps again..."
+        self.resend_wait = time.time()
         self.e.cloud_upload(force=True)
 
     def _board_compare(self, ghost=False):

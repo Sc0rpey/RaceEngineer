@@ -532,6 +532,75 @@ class Engineer:
         self.profile.record_advice_result(cid, kind, improved)
         self.driver.advice_type_result(kind, improved)
 
+    def _apex_offset(self, c, xz):
+        """How far you were from your best line at the apex: + inside (tighter), - outside (wide)."""
+        p = self.profile
+        r = p.ref if p else None
+        if not r or not xz or not r.get("x"):
+            return None
+        x, z = r["x"], r["z"]
+        n = len(x)
+        a = c["apex"]
+        if not (8 <= a < n - 8):
+            return None
+        hx, hz = x[a + 3] - x[a - 3], z[a + 3] - z[a - 3]
+        hl = (hx * hx + hz * hz) ** 0.5
+        curv = (x[a] - x[a - 8]) * (z[a + 8] - z[a]) - (z[a] - z[a - 8]) * (x[a + 8] - x[a])
+        if hl < 1e-3 or abs(curv) < 1e-6:
+            return None
+        ox, oz = xz[0] - x[a], xz[1] - z[a]
+        off = (hx * oz - hz * ox) / hl                  # + = left of the line
+        if abs(off) > 25:
+            return None                                 # not the same bit of track (bad data)
+        return off if curv > 0 else -off                # + = towards the inside of the corner
+
+    def _apex_call(self, c, m, best, loss, name):
+        """'You missed the apex by 2 metres - you turned in 8 metres late. Turn in earlier.'"""
+        if c.get("flat") or m.get("offtrack"):
+            return None
+        off = self._apex_offset(c, m.get("apex_xz"))
+        if off is None or not best:
+            return None
+        lost = loss if loss is not None else 0.0
+
+        def d(key):
+            a, b = m.get(key), best.get(key)
+            return None if a is None or b is None else a - b
+        bp, ti, ms = d("brake_point_m"), d("turn_in_m"), d("min_speed")
+        es = d("entry_speed")
+        trail_lost = (best.get("trail_m") or 0) > 10 and m.get("trail_m", 0) < (best.get("trail_m") or 0) * 0.4
+        if off < -1.5 and (lost > 0.03 or off < -2.5):
+            miss = f"{name}, you missed the apex by {-off:.0f} metre{'s' if -off >= 1.5 else ''}"
+            if bp is not None and bp > 6 or (es is not None and es > 5):
+                why = (f"you braked {bp:.0f} metres later than your best and carried too much speed in"
+                       if bp is not None and bp > 6 else f"you came in {es:.0f} k p h faster than your best")
+                fix = "Brake a touch earlier so the car can turn"
+                kind = "apex_late_brake"
+            elif ti is not None and ti > 6:
+                why, fix = f"you turned in {ti:.0f} metres too late", "Turn in a bit earlier"
+                kind = "apex_late_turn"
+            elif trail_lost:
+                why = "you were off the brakes before you turned in, so the front had no grip"
+                fix = "Keep a little brake on as you turn in and trail it off to the apex"
+                kind = "apex_trail"
+            elif ti is not None and ti < -6:
+                why, fix = f"you turned in {-ti:.0f} metres early and the car drifted wide", "Wait a moment longer, then turn in"
+                kind = "apex_early_turn"
+            else:
+                why, fix = "the car ran wide mid-corner", "Look for the apex earlier and be patient with the throttle"
+                kind = "apex_wide"
+            return (0.55 + max(0.0, lost), kind, f"{miss}, {why}. {fix}.")
+        if off > 2.0 and lost > 0.05 and (d("exit_speed") or 0) < -3:
+            if ti is not None and ti < -5:
+                why = f"you turned in {-ti:.0f} metres early, so you apexed too early and the exit suffered"
+            else:
+                why = "you apexed too early and had to wait for the throttle"
+            return (0.45 + lost, "apex_early", f"{name}, {why}. Turn in a bit later, aim for a later apex.")
+        if ms is not None and ms < -4 and trail_lost and lost > 0.05:
+            return (0.4 + lost, "trail", f"{name}, you released the brake before turning in and lost "
+                                         f"{-ms:.0f} k p h at the apex. Trail brake into the corner.")
+        return None
+
     def _coach_corner(self, tel, c, m, best, loss, practice=False):
         """best = how you drove this corner on your fastest pass through it."""
         cid = c["id"]
@@ -581,6 +650,11 @@ class Engineer:
             if use < 0.8:
                 cands.append(((1 - use) * 1.2, "brake_harder",
                               f"{name}, your braking is soft, {use * 100:.0f} percent of the car's max. Brake later and harder."))
+
+        # --- the line: did you hit the apex, and if not, why? -------------
+        line = self._apex_call(c, m, best, loss, name)
+        if line:
+            cands.append(line)
 
         # --- compared with your best pass through this corner -------------
         if loss is not None and loss > self.cfg["coach_min_loss"]:
@@ -900,8 +974,9 @@ class Engineer:
             return
         if getattr(self, "_cloud_busy", False):
             self._cloud_again = True
+            self._cloud_again_force = force or getattr(self, "_cloud_again_force", False)
             return
-        self._cloud_busy, self._cloud_again = True, False
+        self._cloud_busy, self._cloud_again, self._cloud_again_force = True, False, False
         if self.profile and self.profile.ref_time:
             self.profile.save()
         files = profile_files or [os.path.basename(p) for p in glob.glob(os.path.join(self.data_dir, "*__car*.json"))]
@@ -916,6 +991,7 @@ class Engineer:
                     state = {}
                 sent = failed = 0
                 problem = None
+                report = []                              # one line per track, shown by "Re-send my laps"
                 for pf in files:
                     try:
                         with open(self._profile_file(pf), "r", encoding="utf-8") as f:
@@ -923,6 +999,8 @@ class Engineer:
                     except Exception:
                         continue
                     if not r or r.get("provisional") or not r.get("lap_time"):
+                        if r and r.get("provisional"):
+                            report.append(f"{pf.split('__')[0].replace('_', ' ')}: no clean lap yet")
                         continue                         # no clean lap here yet
                     mark = [name, round(float(r["lap_time"]), 3)]
                     if not force and state.get(pf) == mark:
@@ -933,6 +1011,7 @@ class Engineer:
                     except CloudError as ex:
                         failed += 1
                         problem = f"Upload failed, I'll retry: {ex}"[:140]
+                        report.append(f"{pf.split('__')[0].replace('_', ' ')}: FAILED - {ex}"[:200])
                         print(f"[cloud] {pf}: {ex}")
                         if "no connection" in str(ex):
                             break
@@ -941,6 +1020,10 @@ class Engineer:
                         print(f"[cloud] {pf}: {ex}")
                         continue
                     print(f"[cloud] {lap['track']} / {lap['layout']} {lap['lap_time']:.3f} -> {res}")
+                    report.append(f"{lap['track']} / {lap['layout']} ({lap.get('car') or 'car'}) "
+                                  f"{lap['lap_time']:.3f}: " + {"ok": "uploaded",
+                                                                  "name_taken": "NOT uploaded - this name is "
+                                                                  "registered to another PC"}.get(res, str(res)))
                     if res == "name_taken":
                         problem = (f"The name '{name}' is already used on the leaderboard by another PC - "
                                    f"set your own name under Settings")
@@ -953,6 +1036,7 @@ class Engineer:
                     os.replace(state_path + ".tmp", state_path)
                 except OSError:
                     pass
+                self.cloud_report = (time.time(), name, report)
                 online = sum(1 for v in state.values() if v and v[0] == name)
                 self.cloud_status = problem or (f"Online as {name} - {online} best lap{'s' if online != 1 else ''} "
                                                 f"on the leaderboard" + (f" ({sent} just sent)" if sent else ""))
@@ -962,7 +1046,7 @@ class Engineer:
             if done:
                 done()
             if self._cloud_again:
-                self.cloud_upload()
+                self.cloud_upload(force=self._cloud_again_force)
         threading.Thread(target=work, daemon=True).start()
 
     def cloud_forget_sync(self):

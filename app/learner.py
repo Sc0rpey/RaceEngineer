@@ -333,6 +333,16 @@ def corner_metrics(lap, c, events=()):
                 lifts += 1
                 peak = thr[j]
     m["throttle_lifts"] = lifts
+    # turn-in: where the steering really starts (40% of this corner's peak steering)
+    pk = max((abs(steer[j]) for j in rng), default=0.0)
+    ti = next((j for j in range(s0, apex + 1) if abs(steer[j]) > max(0.04, 0.4 * pk)), None) if pk > 0.05 else None
+    m["turn_in_m"] = ti * BIN if ti is not None else None
+    rel = next((j for j in range(apex, s0 - 1, -1) if brk[j] > 0.05), None)
+    m["brake_release_m"] = rel * BIN if rel is not None else None
+    # where the car was at the corner's apex (compared with your best line in the engineer)
+    ca = c.get("apex", apex)
+    xs, zs = lap.get("x"), lap.get("z")
+    m["apex_xz"] = (xs[ca], zs[ca]) if xs and zs and 0 <= ca < len(xs) and (xs[ca] or zs[ca]) else None
     lat = lap.get("lat")
     lon = lap.get("lon")
     if lat:
@@ -496,9 +506,11 @@ class TrackProfile:
         if loss is not None:
             st["loss_ema"] = loss if st["loss_ema"] is None else st["loss_ema"] * (1 - a) + loss * a
         for k, val in m.items():
-            if val is None or isinstance(val, bool):
-                continue
+            if val is None or isinstance(val, bool) or not isinstance(val, (int, float)):
+                continue                                  # (positions like apex_xz aren't averaged)
             old = st["metrics"].get(k)
+            if not isinstance(old, (int, float)):
+                old = None
             st["metrics"][k] = val if old is None else old * (1 - a) + val * a
 
     def corner_consistency(self, cid):
