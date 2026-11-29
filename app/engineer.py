@@ -5,6 +5,7 @@ import glob
 import json
 import os
 import re
+import threading
 import random
 import time
 from collections import deque
@@ -14,6 +15,7 @@ from setup_analyzer import SetupAnalyzer, suggest as setup_suggest
 from strategy import Strategy, say_time, tenths, CRIT, STRAT, COACH, CHAT
 from race_rating import RaceRater, spoken, text_block
 from spotter import Spotter
+from cloud import Cloud, CloudError
 
 
 def fmt_time(sec):
@@ -39,6 +41,8 @@ class Engineer:
         self.session = None
         self.pending_note = None
         self.skipped_changes = set()
+        self.cloud = Cloud(data_dir)
+        self.cloud_status = ""
         self.driver_name = cfg.get("driver_name") or "Me"
         self.notes_after = []
         self.last_balance = {}
@@ -485,6 +489,8 @@ class Engineer:
         old_best = p.ref_time
         if valid and (old_best is None or lap_time < old_best):
             p.set_reference(lap, lap_time)
+            if self.cloud_enabled():
+                self.cloud_upload([os.path.basename(p.path)])
             if old_best is None:
                 self._lap_say(f"Lap time {say_time(lap_time)}. That's our first reference lap, "
                          f"I've found {len(p.corners)} corners. Now let's go faster.", STRAT)
@@ -550,6 +556,12 @@ class Engineer:
 
     def export_best_lap(self, profile_file, dest_path):
         """Writes your best lap on that track + car to a small file you can send a friend."""
+        lap = self.lap_dict(profile_file)
+        with open(dest_path, "w", encoding="utf-8") as f:
+            json.dump(lap, f, separators=(",", ":"))
+        return lap
+
+    def lap_dict(self, profile_file):
         if self.profile and os.path.basename(self.profile.path) == profile_file:
             self.profile.save()
         with open(self._profile_file(profile_file), "r", encoding="utf-8") as f:
@@ -562,14 +574,53 @@ class Engineer:
                "lap_time": r["lap_time"], "date": r.get("date"), "bin": BIN * 2,
                "v": [round(x * 3.6, 1) for x in r["v"][::2]], "thr": r["thr"][::2], "brk": r["brk"][::2],
                "steer": r["steer"][::2], "t": r["t"][::2], "gear": r["gear"][::2],
-               "x": r["x"][::2], "z": r["z"][::2]}
-        with open(dest_path, "w", encoding="utf-8") as f:
-            json.dump(lap, f, separators=(",", ":"))
+               "x": [round(v, 1) for v in r["x"][::2]], "z": [round(v, 1) for v in r["z"][::2]]}
         return lap
+
+    # ------------------------------------------------------------------ online leaderboard
+    def cloud_enabled(self):
+        return bool(self.cfg.get("share_online")) and self.cloud.available
+
+    def cloud_upload(self, profile_files=None, done=None):
+        """Uploads your best laps in the background (only if you switched sharing on)."""
+        if not self.cloud_enabled():
+            return
+        name = self.driver_name
+        if not name or name == "Me":
+            self.cloud_status = "Drive once so I know your RaceRoom name"
+            return
+        if self.profile and self.profile.ref_time:
+            self.profile.save()
+        files = profile_files or [os.path.basename(p) for p in glob.glob(os.path.join(self.data_dir, "*__car*.json"))]
+
+        def work():
+            sent = 0
+            for pf in files:
+                try:
+                    lap = self.lap_dict(pf)
+                except Exception:
+                    continue
+                try:
+                    res = self.cloud.submit(name, lap, getattr(self, "version", ""))
+                except CloudError as ex:
+                    self.cloud_status = f"Upload failed: {ex}"[:120]
+                    break
+                if res == "name_taken":
+                    self.cloud_status = f"The name '{name}' is already used by someone else"
+                    break
+                sent += 1
+            else:
+                self.cloud_status = f"Online as {name} - {sent} best lap{'s' if sent != 1 else ''} shared"
+            if done:
+                done()
+        threading.Thread(target=work, daemon=True).start()
 
     def import_lap(self, src_path):
         with open(src_path, "r", encoding="utf-8") as f:
             lap = json.load(f)
+        return self.import_lap_data(lap)
+
+    def import_lap_data(self, lap):
         need = ("track", "layout", "lap_time", "v", "thr", "brk", "t")
         if lap.get("format") != self.LAP_FORMAT or not all(k in lap for k in need):
             raise ValueError("That isn't a Race Engineer lap file.")

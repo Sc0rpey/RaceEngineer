@@ -99,6 +99,7 @@ class Dashboard:
         self.b_coach = self._button(btns, "Coaching: ON", lambda: self.e.command("coach"))
         self.b_spot = self._button(btns, "Spotter: ON", lambda: self.e.command("spotter"))
         self.b_chat = self._button(btns, "Radio: Normal", lambda: self.e.command("chatter"))
+        self.b_cloud = self._button(btns, "Online leaderboard", self._toggle_cloud)
         self.b_rec = self._button(btns, "Record my voice", self._record)
         self.l_rec = tk.Label(side, text="", fg=ACC, bg=SIDE, font=(FONT, 9), anchor="w",
                               justify="left", wraplength=250)
@@ -164,8 +165,8 @@ class Dashboard:
         tabbar = tk.Frame(main, bg=BG)
         tabbar.pack(fill="x", pady=(8, 0))
         self.tab_buttons = {}
-        for key, label in (("over", "Overview"), ("cmp", "Compare laps"), ("corners", "Corners"),
-                           ("notes", "Setup notes")):
+        for key, label in (("over", "Overview"), ("cmp", "Compare laps"), ("board", "Leaderboard"),
+                           ("corners", "Corners"), ("notes", "Setup notes")):
             b = tk.Button(tabbar, text=label, command=lambda k=key: self._show_tab(k), relief="flat",
                           bg=CARD, fg=TXT, activebackground=RAISED, activeforeground=TXT,
                           font=(FONTB, 9), padx=16, pady=5, bd=0, cursor="hand2")
@@ -208,6 +209,7 @@ class Dashboard:
         for c in (self.c_laps, self.c_prog, self.c_corn, self.c_rate):
             c.bind("<Configure>", lambda ev: self._schedule_redraw())
         self._build_compare(main)
+        self._build_board(main)
         self._build_corners(main)
         self._build_notes(main)
         self.tab = "over"
@@ -398,6 +400,7 @@ class Dashboard:
             self._toggle_style(self.b_overlay, "In-game overlay", self.overlay.visible)
         self._toggle_style(self.b_coach, "Corner coaching", self.e.coaching)
         self._toggle_style(self.b_spot, "Spotter", self.e.spotter.enabled)
+        self._toggle_style(self.b_cloud, "Online leaderboard", self.e.cloud_enabled())
         self.b_chat.config(text=f"\u25d0  Radio level: {self.e.chatter}")
         for key, sc in getattr(self, "vol_scales", {}).items():
             want = int(self.cfg.get(key, 100))
@@ -638,8 +641,8 @@ class Dashboard:
     # ------------------------------------------------------------------ tabs
     def _show_tab(self, key):
         self.tab = key
-        for k, f in (("over", self.tab_over), ("cmp", self.tab_cmp), ("corners", self.tab_corners),
-                     ("notes", self.tab_notes)):
+        for k, f in (("over", self.tab_over), ("cmp", self.tab_cmp), ("board", self.tab_board),
+                     ("corners", self.tab_corners), ("notes", self.tab_notes)):
             if k == key:
                 f.pack(fill="both", expand=True)
             else:
@@ -647,6 +650,8 @@ class Dashboard:
             self.tab_buttons[k].config(bg=ACC if k == key else CARD, fg="#000" if k == key else TXT)
         if key == "cmp":
             self._draw_compare()
+        if key == "board":
+            self._load_board()
 
     def _clabel(self, d, cid, short=True):
         prof = self._profile_data(d.get("profile")) if d else None
@@ -865,6 +870,140 @@ class Dashboard:
         else:
             msg += "\nPick a session on that track to compare."
         messagebox.showinfo("Race Engineer", msg)
+
+    # ------------------------------------------------------------------ online leaderboard
+    def _toggle_cloud(self):
+        if not self.e.cloud.available:
+            messagebox.showinfo("Race Engineer", "The online leaderboard isn't set up in this version.")
+            return
+        if not self.e.cloud_enabled():
+            name = self.e.driver_name if self.e.driver_name != "Me" else "(your RaceRoom name)"
+            ok = messagebox.askyesno(
+                "Online leaderboard",
+                f"Share your best laps online as {name}?\n\n"
+                "Everyone using Race Engineer can then see your name, lap times and the telemetry of "
+                "your best laps, and compare with them. Your settings, sessions and voice stay on your PC.\n\n"
+                "You can switch it off any time - then your laps are removed again.")
+            if not ok:
+                return
+            self.cfg["share_online"] = True
+            self.e.cloud_status = "Uploading your best laps..."
+            self.e.cloud_upload()
+        else:
+            if messagebox.askyesno("Online leaderboard", "Stop sharing and remove your laps from the leaderboard?"):
+                self.cfg["share_online"] = False
+
+                def work():
+                    try:
+                        self.e.cloud.remove_mine()
+                        self.e.cloud_status = "Your laps were removed from the leaderboard"
+                    except Exception as ex:
+                        self.e.cloud_status = f"Couldn't remove laps: {ex}"[:120]
+                threading.Thread(target=work, daemon=True).start()
+        self._live()
+
+    def _build_board(self, main):
+        t = self.tab_board = tk.Frame(main, bg=BG)
+        top = tk.Frame(t, bg=BG)
+        top.pack(fill="x", pady=(10, 4))
+        self.board_title = tk.Label(top, text="", fg=TXT, bg=BG, font=(FONTB, 11), anchor="w")
+        self.board_title.pack(side="left")
+        for text, cmd in (("\u21bb  Refresh", self._load_board), ("Compare with my best \u2192", self._board_compare)):
+            tk.Button(top, text=text, command=cmd, bg=CARD, fg=TXT, activebackground=RAISED, activeforeground=TXT,
+                      relief="flat", font=(FONT, 9), padx=10, bd=0, cursor="hand2").pack(side="right", padx=(6, 0))
+        self.board_status = tk.Label(t, text="", fg=DIM, bg=BG, font=(FONT, 9), anchor="w", justify="left",
+                                     wraplength=900)
+        self.board_status.pack(fill="x")
+        self.board_list = tk.Listbox(t, bg=CARD, fg=TXT, selectbackground=ACC, selectforeground="#000",
+                                     relief="flat", highlightthickness=0, font=("Consolas", 11), activestyle="none")
+        self.board_list.pack(fill="both", expand=True, pady=6)
+        self.board_list.bind("<Double-Button-1>", lambda ev: self._board_compare())
+        self.board_rows = []
+        self.board_result = None
+
+    def _load_board(self):
+        d = self._load(self.selected) if self.selected else None
+        if not d:
+            return
+        self.board_title.config(text=f"{d['track']} - {d['layout']}   \u00b7   best lap per driver and car")
+        if not self.e.cloud.available:
+            self.board_status.config(text="The online leaderboard isn't set up in this version.")
+            return
+        self.board_status.config(text="Loading..." + ("" if self.e.cloud_enabled() else
+                                 "   (you're not sharing yet - switch on 'Online leaderboard' on the left to join)"))
+        track, layout = d["track"], d["layout"]
+
+        def work():
+            try:
+                self.board_result = ("ok", self.e.cloud.leaderboard(track, layout), d)
+            except Exception as ex:
+                self.board_result = ("err", str(ex), d)
+        threading.Thread(target=work, daemon=True).start()
+        self.root.after(300, self._poll_board)
+
+    def _poll_board(self):
+        if self.board_result is None:
+            self.root.after(300, self._poll_board)
+            return
+        kind, rows, d = self.board_result
+        self.board_result = None
+        self.board_list.delete(0, "end")
+        self.board_rows = []
+        if kind == "err":
+            self.board_status.config(text=f"Couldn't load the leaderboard: {rows}"[:200])
+            return
+        if not rows:
+            self.board_status.config(text="Nobody has shared a lap here yet - be the first.")
+            return
+        best = rows[0]["lap_time"]
+        me = self.e.driver_name
+        for i, r in enumerate(rows):
+            gap = "" if i == 0 else f"+{r['lap_time'] - best:.3f}"
+            car = (r.get("car") or f"car {r.get('car_id')}")[:22]
+            mark = "\u25b6" if r["driver"] == me else " "
+            self.board_list.insert("end", f"{mark}{i + 1:>3}  {r['driver'][:20]:<20}  {fmt(r['lap_time']):>9}  {gap:>8}   {car}")
+            self.board_rows.append(r)
+        self.board_status.config(text=(self.e.cloud_status + "   \u00b7   " if self.e.cloud_status else "")
+                                 + "Select a driver and click 'Compare with my best' (or double-click).")
+
+    def _board_compare(self):
+        sel = self.board_list.curselection()
+        if not sel or sel[0] >= len(self.board_rows):
+            messagebox.showinfo("Race Engineer", "Select a driver in the list first.")
+            return
+        row = self.board_rows[sel[0]]
+        self.board_status.config(text=f"Downloading {row['driver']}'s lap...")
+
+        def work():
+            try:
+                lap = self.e.cloud.lap(row["id"])
+                self.e.import_lap_data(lap)
+                self.board_result = ("cmp", lap, None)
+            except Exception as ex:
+                self.board_result = ("cmperr", str(ex), None)
+        threading.Thread(target=work, daemon=True).start()
+        self.root.after(300, self._poll_compare)
+
+    def _poll_compare(self):
+        if self.board_result is None:
+            self.root.after(300, self._poll_compare)
+            return
+        kind, lap, _ = self.board_result
+        self.board_result = None
+        if kind == "cmperr":
+            self.board_status.config(text=f"Couldn't download that lap: {lap}"[:200])
+            return
+        d = self._load(self.selected)
+        self.cmp_key = None
+        self._refresh_compare_choices(d)
+        nm = next((k for k, v in self.cmp_choices.items() if v[0] == "friend" and k.startswith(lap["driver"])), None)
+        prof = self._profile_data(d.get("profile"))
+        mine = next((k for k in self.cmp_choices if k.startswith("All-time best")), None)
+        if nm:
+            self.cmp_b.set(nm)
+        if mine:
+            self.cmp_a.set(mine)
+        self._show_tab("cmp")
 
     # ------------------------------------------------------------------ corners (your own names)
     def _build_corners(self, main):

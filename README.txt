@@ -107,6 +107,12 @@ THE APP (second screen)
 - COMPARE LAPS tab: pick any two laps (or your all-time best) and see the
   time gap along the whole lap, speed, throttle and brake on top of each
   other, with the corners marked - and where you gain or lose time.
+- LEADERBOARD tab: everyone's best lap per track, layout and car. Switch on
+  "Online leaderboard" on the left to join with your RaceRoom name (off by
+  default; it asks first). Your best laps upload automatically, including
+  each new personal best. Pick a driver > "Compare with my best" to see their
+  telemetry against yours. Switching it off removes your laps again.
+  Your name is protected: only your PC can post laps under it.
 - CORNERS tab: every corner the engineer found, braking AND flat-out ones
   (green), in driving order. Type the real corner number (e.g. 5) or a
   name (e.g. Bus Stop) once per track - the radio, overlay and graphs then
