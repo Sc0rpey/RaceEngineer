@@ -374,6 +374,9 @@ class Dashboard:
                 pass
         if files != self.files or sig != getattr(self, "_sig", None):
             self._sig = sig
+            if self.files and files and files[0] not in self.files:
+                # a new session just started: jump to it so the overview shows what you're driving
+                self.selected = files[0]
             self.files = files
             self.listbox.delete(0, "end")
             for p in files:
@@ -533,9 +536,10 @@ class Dashboard:
 
     def _draw_laps(self, d):
         c = self.c_laps
-        w, h = self._frame(c, "LAP TIMES  (higher = faster)")
-        laps = d["laps"]
+        w, h = self._frame(c, "LAP TIMES  (higher = faster, hollow = didn't count)")
+        laps = [l for l in d["laps"] if l.get("time")]
         if not laps:
+            c.create_text(w / 2, h / 2, text="Your laps show up here as you drive", fill=DIM, font=(FONT, 9))
             return
         times = [l["time"] for l in laps]
         good = [l["time"] for l in laps if l["valid"]] or times
@@ -561,11 +565,17 @@ class Dashboard:
             c.create_line(L, y, R, y, fill=PB, dash=(4, 4))
             c.create_text(R - 4, y - 8, text=f"PB before {fmt_short(d['best_before'])}", anchor="e",
                           fill=PB, font=(FONT, 8))
-        pts = [(X(i), Y(min(l["time"], hi))) for i, l in enumerate(laps) if l["valid"]]
-        if len(pts) >= 2:
-            flat = [v for p in pts for v in p]
-            c.create_polygon(*flat, pts[-1][0], B, pts[0][0], B, fill="#241d0a", outline="")
-            c.create_line(*flat, fill=ACC, width=2, capstyle="round", joinstyle="round")
+        # every lap is a dot, all joined up; laps that didn't count are hollow and the line
+        # to them is dashed, so you still see how your pace develops
+        pts = [(X(i), Y(min(l["time"], hi))) for i, l in enumerate(laps)]
+        vpts = [p for p, l in zip(pts, laps) if l["valid"]]
+        if len(vpts) >= 2:
+            flat = [v for p in vpts for v in p]
+            c.create_polygon(*flat, vpts[-1][0], B, vpts[0][0], B, fill="#241d0a", outline="")
+        for k in range(1, len(pts)):
+            both = laps[k]["valid"] and laps[k - 1]["valid"]
+            c.create_line(*pts[k - 1], *pts[k], fill=ACC if both else DIM, width=2 if both else 1,
+                          dash=() if both else (3, 3), capstyle="round")
         best = min(good) if good else None
         for i, l in enumerate(laps):
             x, y = X(i), Y(l["time"])
@@ -573,10 +583,11 @@ class Dashboard:
                 c.create_text(x, T - 2, text="^", fill=DIM, font=("Consolas", 9))
                 continue
             if not l["valid"]:
-                c.create_oval(x - 4, y - 4, x + 4, y + 4, outline=DIM, width=1)
+                c.create_oval(x - 4, y - 4, x + 4, y + 4, fill=CARD, outline=DIM, width=2)
             elif l["time"] == best:
                 c.create_oval(x - 6, y - 6, x + 6, y + 6, fill=PB, outline="")
-                c.create_text(x, y - 14, text=fmt_short(l["time"]), fill=PB, font=("Consolas", 8, "bold"))
+                c.create_text(min(x, R - 24), y - 14, text=fmt_short(l["time"]), fill=PB,
+                              font=("Consolas", 8, "bold"))
             else:
                 c.create_oval(x - 4, y - 4, x + 4, y + 4, fill=ACC, outline=CARD, width=2)
         c.create_text(L, h - 2, text="lap", anchor="sw", fill=DIM, font=(FONT, 7))
