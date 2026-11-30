@@ -7,6 +7,7 @@ Right: the selected session - lap-by-lap graph, your progress on this track over
 """
 import glob
 import json
+import math
 import os
 import statistics as stats
 import threading
@@ -40,6 +41,15 @@ def fmt(sec):
         return "--"
     m, s = divmod(sec, 60)
     return f"{int(m)}:{s:06.3f}" if m >= 1 else f"{s:.3f}"
+
+
+def nice_range(lo, hi, ticks=4):
+    """Round axis: 1:45.0 / 1:45.5 / 1:46.0 ... instead of 1:45.1 / 1:46.0 / 1:46.9."""
+    span = max(hi - lo, 0.2)
+    step = next((s for s in (0.1, 0.2, 0.25, 0.5, 1, 2, 5, 10, 30, 60) if span / s <= ticks), 60)
+    lo2 = math.floor((lo - span * 0.06) / step) * step
+    hi2 = math.ceil((hi + span * 0.06) / step) * step
+    return lo2, hi2, step
 
 
 def fmt_short(sec):
@@ -604,53 +614,51 @@ class Dashboard:
         times = [l["time"] for l in laps]
         good = [l["time"] for l in laps if l["valid"]] or times
         med = stats.median(good)
+        # the range covers your real pace; out-laps, crashes etc. sit as a marker at the bottom
         lo = min(good + ([d["best_before"]] if d.get("best_before") else []))
-        hi = max(t for t in times if t <= med * 1.06) if any(t <= med * 1.06 for t in times) else max(times)
-        pad = max(0.2, (hi - lo) * 0.12)
-        lo, hi = lo - pad, hi + pad
-        L, R, T, B = 64, w - 16, 34, h - 28
+        inside = [t for t in times if t <= med * 1.04]
+        hi = max(inside) if inside else max(times)
+        lo, hi, step = nice_range(lo, hi)
+        L, R, T, B = 64, w - 24, 38, h - 30
         n = len(laps)
         X = lambda i: L + (R - L) * (i / max(1, n - 1)) if n > 1 else (L + R) / 2
-        Y = lambda t: T + (B - T) * (min(t, hi) - lo) / max(1e-6, hi - lo)
-        for k in range(5):
-            tv = lo + (hi - lo) * k / 4
-            y = Y(tv)
-            c.create_line(L, y, R, y, fill=LINE)
-            c.create_text(L - 6, y, text=fmt_short(tv), anchor="e", fill=DIM, font=("Consolas", 8))
-        step = max(1, n // 15)
-        for i in range(0, n, step):
-            c.create_text(X(i), B + 12, text=str(laps[i]["n"]), fill=DIM, font=("Consolas", 8))
-        if d.get("best_before"):
+        Y = lambda t: T + (B - T) * (min(max(t, lo), hi) - lo) / max(1e-6, hi - lo)
+        k = 0
+        while lo + k * step <= hi + 1e-6:
+            tv = lo + k * step
+            c.create_line(L, Y(tv), R, Y(tv), fill=LINE)
+            c.create_text(L - 8, Y(tv), text=fmt_short(tv), anchor="e", fill=DIM, font=("Consolas", 8))
+            k += 1
+        every = max(1, -(-n // 15))
+        for i in range(0, n, every):
+            c.create_text(X(i), B + 14, text=str(laps[i]["n"]), fill=DIM, font=("Consolas", 8))
+        # your pace = one line through the laps that counted, shaded underneath
+        vp = [(X(i), Y(l["time"])) for i, l in enumerate(laps) if l["valid"] and l["time"] <= hi]
+        if len(vp) >= 2:
+            c.create_polygon(*[v for p in vp for v in p], vp[-1][0], B, vp[0][0], B, fill="#1f1a0c", outline="")
+            c.create_line(*[v for p in vp for v in p], fill=ACC, width=2, capstyle="round", joinstyle="round")
+        if d.get("best_before") and lo <= d["best_before"] <= hi:
             y = Y(d["best_before"])
             c.create_line(L, y, R, y, fill=PB, dash=(4, 4))
-            c.create_text(R - 4, y - 8, text=f"PB before {fmt_short(d['best_before'])}", anchor="e",
+            c.create_text(R, y - 9, text=f"PB before {fmt_short(d['best_before'])}", anchor="e",
                           fill=PB, font=(FONT, 8))
-        # every lap is a dot, all joined up; laps that didn't count are hollow and the line
-        # to them is dashed, so you still see how your pace develops
-        pts = [(X(i), Y(min(l["time"], hi))) for i, l in enumerate(laps)]
-        vpts = [p for p, l in zip(pts, laps) if l["valid"]]
-        if len(vpts) >= 2:
-            flat = [v for p in vpts for v in p]
-            c.create_polygon(*flat, vpts[-1][0], B, vpts[0][0], B, fill="#241d0a", outline="")
-        for k in range(1, len(pts)):
-            both = laps[k]["valid"] and laps[k - 1]["valid"]
-            c.create_line(*pts[k - 1], *pts[k], fill=ACC if both else DIM, width=2 if both else 1,
-                          dash=() if both else (3, 3), capstyle="round")
         best = min(good) if good else None
         for i, l in enumerate(laps):
-            x, y = X(i), Y(l["time"])
-            if l["time"] > hi:
-                c.create_text(x, T - 2, text="^", fill=DIM, font=("Consolas", 9))
+            x, t = X(i), l["time"]
+            if t > hi:          # much slower (out-lap, spin): small marker on the bottom edge
+                c.create_polygon(x - 5, B - 9, x + 5, B - 9, x, B - 2, fill=DIM, outline="")
+                c.create_text(min(x, R - 22), B - 13, text=fmt_short(t), anchor="s", fill=DIM, font=("Consolas", 7))
                 continue
+            y = Y(t)
             if not l["valid"]:
                 c.create_oval(x - 4, y - 4, x + 4, y + 4, fill=CARD, outline=DIM, width=2)
-            elif l["time"] == best:
-                c.create_oval(x - 6, y - 6, x + 6, y + 6, fill=PB, outline="")
-                c.create_text(min(x, R - 24), y - 14, text=fmt_short(l["time"]), fill=PB,
-                              font=("Consolas", 8, "bold"))
+            elif t == best:
+                c.create_oval(x - 9, y - 9, x + 9, y + 9, fill="#2a2140", outline="")
+                c.create_oval(x - 5, y - 5, x + 5, y + 5, fill=PB, outline="")
+                c.create_text(max(L + 20, min(x, R - 20)), y - 16, text=fmt_short(t), fill=PB,
+                              font=("Consolas", 9, "bold"))
             else:
                 c.create_oval(x - 4, y - 4, x + 4, y + 4, fill=ACC, outline=CARD, width=2)
-        c.create_text(L, h - 2, text="lap", anchor="sw", fill=DIM, font=(FONT, 7))
 
     def _draw_progress(self, d):
         c = self.c_prog
@@ -671,16 +679,17 @@ class Dashboard:
         same = same[-12:]
         vals = [b for _, b, _ in same]
         lo, hi = min(vals), max(vals)
-        pad = max(0.15, (hi - lo) * 0.15)
-        lo, hi = lo - pad, hi + pad
+        lo, hi, step = nice_range(lo, hi, ticks=3)
         L, R, T, B = 58, w - 16, 34, h - 28
         n = len(same)
         X = lambda i: L + (R - L) * i / (n - 1)
         Y = lambda t: T + (B - T) * (t - lo) / (hi - lo)
-        for k in range(4):
-            tv = lo + (hi - lo) * k / 3
+        k = 0
+        while lo + k * step <= hi + 1e-6:
+            tv = lo + k * step
             c.create_line(L, Y(tv), R, Y(tv), fill=LINE)
             c.create_text(L - 6, Y(tv), text=fmt_short(tv), anchor="e", fill=DIM, font=("Consolas", 8))
+            k += 1
         c.create_line(*[v for i, b in enumerate(vals) for v in (X(i), Y(b))], fill=GOOD, width=2)
         for i, (date, b, me) in enumerate(same):
             r = 6 if me else 4
