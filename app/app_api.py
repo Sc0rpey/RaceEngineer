@@ -236,6 +236,9 @@ class AppAPI:
                 "radio_wheel": wb[1] if wb else None, "radio_learning": self.radio_learning,
                 "listening": bool(getattr(e, "listening", False)),
                 "stt": st.state if st is not None else "off",
+                "wake_word": bool(cfg.get("wake_word", True)), "wake_name": e.wake_name(),
+                "wake_active": bool(e.wake and e.wake.active),
+                "wake_available": e.wake is not None or (os.name == "nt" and not cfg.get("text_only")),
                 "overlay_url": w.url(clear=True) if w else None,
                 "steam_option": f"-webdev -webHudUrl={w.url()}?clear=1&ingame=1" if w else None,
                 "hotkeys": cfg.get("hotkeys", {}),
@@ -275,6 +278,13 @@ class AppAPI:
                 if e.chatter == v:
                     break
                 e.command("chatter")
+        elif k == "wake_word":
+            cfg["wake_word"] = bool(v)
+            if v:
+                if e.wake is None:
+                    e.start_wake()
+                else:
+                    e._prepare_wake()
         elif k == "ingame_pos" and v in POSITIONS:
             cfg["ingame_pos"] = v
             cfg["ingame_visible"] = True

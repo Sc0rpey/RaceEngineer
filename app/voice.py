@@ -82,6 +82,7 @@ class Voice:
         self.is_quiet = is_quiet
         self.log = log
         self.muted = False
+        self.speaking = False         # True while the engineer talks (the wake word ignores the mic then)
         self.queue = []
         self.lock = threading.Lock()
         self.event = threading.Event()
@@ -397,10 +398,13 @@ class Voice:
             if self.muted:
                 continue
             if sys.platform == "win32" and not self.text_only:
+                self.speaking = True
                 try:
                     self._speak(text, preset)
                 except Exception as e:
                     self.log(f"[voice] error: {e}")
+                finally:
+                    self.speaking = False
             elif self.cfg.get("simulate_speech_time", True):
                 time.sleep(min(4.0, 0.06 * len(text)) / self.cfg.get("sim_speed", 1.0))
 

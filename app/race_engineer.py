@@ -25,6 +25,7 @@ DEFAULT_CFG = {
     "friends": [],                    # RaceRoom names of your friends (Leaderboard tab)            # online leaderboard: share your best laps (switch in the app)
     "driver_name": "",                # your name on shared laps (empty = your RaceRoom name)
     "voice_preset": "Max",            # Max, Jack (male) | Sophie, Mia (female) | ARIA (AI) | My Voice  - F5 cycles
+    "wake_word": True,                # say "Hey <engineer name>" to ask a question (offline, switch in Settings)
     "speaking_style": True,           # pace, pauses and tone learned from your example recordings (style.json)
     "builtin_voices": True,           # app's own voices (downloaded once); False = Windows voices
     "spotter": True,                  # car left / car right / clear
@@ -193,6 +194,8 @@ def main():
         return
     eng = Engineer(args.data, voice, cfg)
     holder["e"] = eng
+    if not args.demo:
+        eng.start_wake()
 
     if args.demo:
         from demo_source import DemoSource

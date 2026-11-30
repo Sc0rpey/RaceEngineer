@@ -79,6 +79,15 @@ ASK YOUR ENGINEER (voice questions)
   The first time downloads offline speech recognition (about 55 MB, from
   the Vosk project). Everything runs on your PC - English questions only.
   You can also type a question in the "Ask your engineer" box at the top of the app.
+  HANDS-FREE: just say "Hey" + your engineer's name, e.g. "Hey Mia, how's
+  my pace?" (in one go), or "Hey Mia" - beep - then your question. It always
+  uses the voice you picked (Hey Max / Hey Jack / Hey Sophie / Hey Mia /
+  Hey ARIA), and "Hey engineer" always works too (use that with My Voice).
+  "Hi" or "Okay" instead of "Hey" works as well. It ignores the microphone
+  while the engineer is talking. Switch it off in Settings > On the radio
+  > Say "Hey ...". The microphone is only listened to on your PC - nothing
+  is recorded or sent anywhere. Tip: use a headset, so the game and the
+  engineer don't come through your speakers into the microphone.
   F3  = spotter on / off
   F4  = practice mode: next corner (Off > Turn 1 > Turn 2 ... > Off)
   F11 = mute / unmute

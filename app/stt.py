@@ -102,6 +102,10 @@ class STT:
         lib.vosk_recognizer_final_result.argtypes = [C.c_void_p]
         lib.vosk_recognizer_final_result.restype = C.c_char_p
         lib.vosk_recognizer_free.argtypes = [C.c_void_p]
+        lib.vosk_recognizer_result.argtypes = [C.c_void_p]
+        lib.vosk_recognizer_result.restype = C.c_char_p
+        lib.vosk_recognizer_reset.argtypes = [C.c_void_p]
+        lib.vosk_recognizer_set_words.argtypes = [C.c_void_p, C.c_int]
         model = lib.vosk_model_new(self._model_dir().encode("utf-8"))
         if not model:
             raise RuntimeError("couldn't load the speech model")
@@ -126,8 +130,177 @@ class STT:
         return " ".join(w for w in res.get("text", "").split() if w != "[unk]")
 
 
+    def stream(self, words):
+        """A recogniser that keeps listening: feed() audio, get a result each time you pause."""
+        return _Stream(self, self.known(words) + ["[unk]"])
+
+
+class _Stream:
+    def __init__(self, stt, grammar):
+        self.lib = stt.lib
+        self.rec = self.lib.vosk_recognizer_new_grm(stt.model, float(RATE), json.dumps(grammar).encode("utf-8"))
+        self.lib.vosk_recognizer_set_words(self.rec, 1)
+
+    def feed(self, chunk):
+        """Returns the words of a finished phrase [(word, confidence), ...] or None."""
+        if not self.lib.vosk_recognizer_accept_waveform(self.rec, chunk, len(chunk)):
+            return None
+        res = json.loads(self.lib.vosk_recognizer_result(self.rec).decode("utf-8", "replace"))
+        return [(w.get("word", ""), float(w.get("conf", 0))) for w in res.get("result", [])]
+
+    def reset(self):
+        self.lib.vosk_recognizer_reset(self.rec)
+
+    def close(self):
+        if self.rec:
+            self.lib.vosk_recognizer_free(self.rec)
+            self.rec = None
+
+
+# ---------------------------------------------------------------------- wake word ("Hey Mia")
+GREETINGS = ("hey", "hi", "okay", "ok", "yo", "hello")
+
+
+def find_wake(words, names, min_conf=0.6):
+    """words = [(word, conf)] from the wake recogniser. True if it heard greeting + name."""
+    w = [(x.lower(), c) for x, c in words]
+    for i in range(len(w) - 1):
+        if w[i][0] in GREETINGS and w[i + 1][0] in names and w[i + 1][1] >= min_conf:
+            return True
+    return False
+
+
+def strip_wake(text, names):
+    """'hey mia hows my pace' -> 'hows my pace' (everything after the name)."""
+    t = text.lower().split()
+    for i in range(len(t) - 1):
+        if t[i] in GREETINGS and t[i + 1] in names:
+            return " ".join(t[i + 2:])
+    for i, x in enumerate(t):
+        if x in names:
+            return " ".join(t[i + 1:])
+    return text
+
+
+def name_words(name):
+    """The words that call your engineer: 'Mia' -> {'mia', 'engineer'}; 'My Voice' -> {'engineer'}."""
+    out = {"engineer"}
+    if name and name.lower() not in ("my voice",):
+        out.add(name.lower())
+    return out
+
+
+class WakeListener:
+    """Listens all the time for 'Hey <engineer name>' and then hands over the question.
+
+    stt       - the STT object (needs stream() and recognize())
+    get_name  - returns the engineer's current name
+    on_question(text) - called with the question ('' = heard the name, but no question)
+    on_wake() - called the moment the name is heard (beep), before the question
+    busy()    - True while the engineer talks or push-to-talk is listening: ignore the mic then
+    enabled() - switch from the settings
+    mic       - function returning an endless iterator of audio chunks (closes when dropped)
+    """
+
+    def __init__(self, stt, get_name, on_question, vocab, on_wake=None, busy=lambda: False,
+                 enabled=lambda: True, mic=None, log=print):
+        self.stt, self.get_name, self.on_question, self.vocab = stt, get_name, on_question, list(vocab)
+        self.on_wake, self.busy, self.enabled, self.log = on_wake, busy, enabled, log
+        self.mic = mic or mic_stream
+        self.stop = False
+        self.active = False           # mic open and listening for the name
+        self.heard = 0
+
+    def start(self):
+        threading.Thread(target=self.run, daemon=True).start()
+        return self
+
+    def run(self):
+        while not self.stop:
+            if not self.enabled() or getattr(self.stt, "state", "ready") != "ready":
+                self.active = False
+                time.sleep(1.0)
+                continue
+            try:
+                self._listen()
+            except Exception as ex:
+                self.active = False
+                self.log(f"[voice-in] wake word stopped: {ex}")
+                time.sleep(10)        # no mic right now - try again later
+
+    def _listen(self):
+        name = self.get_name()
+        names = name_words(name)
+        known = set(self.stt.known(sorted(names)))
+        if not known:
+            raise RuntimeError(f"the speech model doesn't know the name '{name}'")
+        grammar = list(GREETINGS) + sorted(known)
+        stream = self.stt.stream(grammar)
+        audio = []                    # this phrase so far, so "Hey Mia, how's my pace" works in one go
+        quiet_busy = 0
+        self.active = True
+        try:
+            chunks = iter(self.mic())
+            for chunk in chunks:
+                if self.stop or not self.enabled() or self.get_name() != name:
+                    return            # switched off or new voice: start over with the new name
+                if self.busy():
+                    quiet_busy = 3    # skip a moment after he stops talking, so he can't wake himself
+                    audio.clear()
+                    stream.reset()
+                    continue
+                if quiet_busy:
+                    quiet_busy -= 1
+                    continue
+                audio.append(chunk)
+                del audio[:-80]       # keep the last 8 seconds
+                words = stream.feed(chunk)
+                if words is None:
+                    continue
+                phrase, audio = audio, []
+                if not find_wake(words, known):
+                    continue
+                self.heard += 1
+                text = strip_wake(self.stt.recognize(phrase, self.vocab + sorted(known) + list(GREETINGS)), known)
+                if len(text.split()) < 2:            # only the name: beep, then listen for the question
+                    if self.on_wake:
+                        self.on_wake()
+                    text = self.stt.recognize(_question(chunks), self.vocab)
+                self.log(f"[voice-in] wake word, heard: '{text}'")
+                self.on_question(text.strip())
+                stream.reset()
+        finally:
+            self.active = False
+            stream.close()
+
+
+def _question(chunks, max_seconds=6.0, chunk_s=0.1):
+    """After 'Hey Mia': take the next few seconds of audio until you stop talking."""
+    loud_seen, quiet_for, noise, t = False, 0.0, None, 0.0
+    for data in chunks:
+        yield data
+        t += chunk_s
+        lvl = _level(data)
+        noise = lvl if noise is None else min(noise * 1.02, lvl) if lvl < noise * 3 else noise
+        if lvl > max(400, (noise or 0) * 3):
+            loud_seen, quiet_for = True, 0.0
+        elif loud_seen:
+            quiet_for += chunk_s
+            if quiet_for >= 0.9:
+                return
+        elif t >= 4.0:             # said nothing after the name
+            return
+        if t >= max_seconds:
+            return
+
+
+def mic_stream(chunk_s=0.1):
+    """Endless 0.1 s pieces of microphone audio (Windows)."""
+    return mic_chunks(max_seconds=float("inf"), chunk_s=chunk_s, vad=False)
+
+
 # ---------------------------------------------------------------------- microphone (Windows)
-def mic_chunks(max_seconds=6.0, stop=None, chunk_s=0.1):
+def mic_chunks(max_seconds=6.0, stop=None, chunk_s=0.1, vad=True):
     """Yields 0.1 s pieces of microphone audio until max_seconds, or until you stop
     talking (about 0.9 s quiet after you said something), or stop() returns True."""
     from my_voice import WAVEFORMATEX, WAVEHDR
@@ -163,6 +336,8 @@ def mic_chunks(max_seconds=6.0, stop=None, chunk_s=0.1):
             winmm.waveInAddBuffer(h, C.byref(hd), C.sizeof(hd))
             k = (k + 1) % len(hdrs)
             yield data
+            if not vad:
+                continue
             # simple voice activity: louder than the background = talking
             lvl = _level(data)
             noise = lvl if noise is None else min(noise * 1.02, lvl) if lvl < noise * 3 else noise

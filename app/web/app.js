@@ -99,6 +99,8 @@ function renderLive(st) {
   const s = st.settings;
   $("#askkey").textContent = s.radio_wheel ? `Btn ${s.radio_wheel}` : (s.radio_key || "Ins").replace("INSERT", "Ins");
   $("#ask").classList.toggle("listening", s.listening);
+  const ph = s.wake_active ? `Say "Hey ${s.wake_name}" or type a question` : `Ask your engineer - "how's my pace?"`;
+  if ($("#askq").placeholder !== ph) $("#askq").placeholder = ph;
   if (S.page === "dash" && S.session && S.session.live) { renderLiveBar(); moveLiveCar(); }
   if (st.cloud_report && S.resendSince && st.cloud_report[0] >= S.resendSince) {
     S.resendSince = null;
@@ -894,6 +896,7 @@ function renderSettings() {
     ${field("How much he talks", "Essentials = only what matters, Full = everything", `<div class="seg" id="s-chat">${["Essentials", "Normal", "Full"].map(v => `<button data-v="${v}" class="${s.chatter === v ? "on" : ""}">${v}</button>`).join("")}</div>`)}
     ${field("Corner coaching", "Tips on braking, apex and exit after each corner", sw("s-coach", s.coaching))}
     ${field("Spotter", "\"Car left\" / \"Car right\"", sw("s-spot", s.spotter))}
+    ${field(`Say "Hey ${esc(s.wake_name)}"`, !s.wake_available ? "Works in the Windows app" : !s.wake_word ? `Ask without a button: "Hey ${esc(s.wake_name)}, how's my pace?"` : s.stt === "downloading" ? "Setting up (one-time download, about 55 MB)..." : s.stt === "error" ? '<span class="bad">Speech recognition isn\'t available on this PC</span>' : s.wake_active ? `<span class="good">Listening</span> - say "Hey ${esc(s.wake_name)}, how's my pace?" ("Hey engineer" works too)` : "Starting the microphone...", sw("s-wake", s.wake_word && s.wake_available))}
     ${field("Talk to your engineer", s.radio_learning ? '<span class="acc">Press the wheel button you want for the radio...</span>' : `Push ${s.radio_wheel ? `wheel button ${s.radio_wheel} or ` : ""}<span class="kbd">${esc(s.radio_key || "-")}</span> and ask${s.stt === "downloading" ? " - setting up..." : ""}`, `<button class="btn sm" id="s-learn">Use a wheel button</button>`)}
   </div>
   <div class="card"><h3>Overlay</h3>
@@ -918,6 +921,7 @@ function renderSettings() {
   $$("[data-vol]").forEach(r => { r.oninput = () => { r.closest(".field").querySelector("small").textContent = r.value + "%"; }; r.onchange = () => set(r.dataset.vol, +r.value); });
   $$("#s-chat button").forEach(b => b.onclick = () => set("chatter", b.dataset.v));
   $("#s-coach").onchange = () => cmd("coach"); $("#s-spot").onchange = () => cmd("spotter");
+  $("#s-wake").onchange = e => set("wake_word", e.target.checked);
   $("#s-learn").onclick = async () => { const r = await api("radio_learn", {}); if (r.error) toast(r.error, "err"); pollState(); };
   $("#s-ov").onchange = () => cmd("overlay"); $("#s-ingame").onchange = () => cmd("ingame_toggle");
   $$("[data-cmd]").forEach(b => b.onclick = () => cmd(b.dataset.cmd));

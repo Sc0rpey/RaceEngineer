@@ -5,6 +5,7 @@ import glob
 import json
 import os
 import re
+import sys
 import threading
 import random
 import time
@@ -84,6 +85,7 @@ class Engineer:
         self.ghost_name_key = None
         self.stt = None                   # voice questions (loaded the first time you ask)
         self.listening = False
+        self.wake = None                  # "Hey Mia" listener
         self.inputs = None
         self.ghost_report = []
         self.last_event_t = {}
@@ -1630,13 +1632,59 @@ class Engineer:
         self.say(reply, CRIT)
         return reply
 
+    def _get_stt(self):
+        if self.stt is None:
+            self.stt = sttlib.STT(os.path.join(self.voice.base_dir, "voices"), log=print)
+        return self.stt
+
+    def start_wake(self, stt=None, mic=None):
+        """Say "Hey <engineer name>" and ask - no button needed. Runs offline, like push-to-talk."""
+        if self.wake is not None:
+            return self.wake
+        if stt is None:
+            if sys.platform != "win32" or self.cfg.get("text_only"):
+                return None
+            stt = self._get_stt()
+        self.wake = sttlib.WakeListener(
+            stt, self.voice.preset_name, self._wake_question, radio_qa.VOCAB,
+            on_wake=self._beep, busy=lambda: self.listening or getattr(self.voice, "speaking", False),
+            enabled=lambda: bool(self.cfg.get("wake_word", True)), mic=mic).start()
+        if self.cfg.get("wake_word", True):
+            self._prepare_wake()
+        return self.wake
+
+    def _prepare_wake(self):
+        st = self.stt
+        if st is None or st.state in ("ready", "downloading"):
+            return
+        first = not st.installed()
+        st.ensure(on_ready=(lambda: self.say(f"Radio's set up. Say hey {self.wake_name()} and ask me anything.", CRIT))
+                  if first else None)
+
+    def wake_name(self):
+        n = self.voice.preset_name()
+        return "engineer" if n.lower() == "my voice" else n
+
+    def _beep(self):
+        try:
+            import winsound
+            winsound.Beep(880, 90)
+        except Exception:
+            pass
+        self.ui["msg"] = "Listening..."
+
+    def _wake_question(self, text):
+        if not text:
+            self.say("Say again, I didn't catch that.", CRIT)
+            return
+        print(f"[voice-in] wake word question: '{text}'")
+        self.ask_text(text)
+
     def ask(self):
         """Push-to-talk: listen for one question, then answer it."""
         if self.listening:
             return
-        if self.stt is None:
-            self.stt = sttlib.STT(os.path.join(self.voice.base_dir, "voices"), log=print)
-        st = self.stt
+        st = self._get_stt()
         if st.state == "error":
             self.say("Sorry, voice questions don't work on this PC: " + st.error[:80], CRIT)
             st.state = "off"
