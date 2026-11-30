@@ -139,6 +139,11 @@ app\config.json.
 - COMPARE LAPS: pick any two laps (or your all-time best) and see the
   time gap along the whole lap, speed, throttle and brake on top of each
   other, with the corners marked - and where you gain or lose time.
+- CAR PICTURES: the dashboard and the leaderboard show the car each lap was
+  driven in, with its livery - RaceRoom's own pictures, loaded from the
+  RaceRoom store (needs internet; otherwise you see a plain car outline).
+  Laps uploaded before version 2.3 show the outline until that driver sets
+  a new best.
 - LEADERBOARD: everyone's best lap per track, layout and car.
   "Join with my RaceRoom name" puts you on it (off by default; it asks
   first). Add friends by their RaceRoom name and switch to "friends only"

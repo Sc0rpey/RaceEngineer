@@ -72,7 +72,7 @@ class Cloud:
     # ------------------------------------------------------------------ api
     def submit(self, driver, lap, app_version=""):
         """lap: dict in the shared-lap format (see Engineer.export_best_lap)."""
-        trace = {k: lap[k] for k in ("bin", "v", "thr", "brk", "steer", "t", "gear", "x", "z") if k in lap}
+        trace = {k: lap[k] for k in ("bin", "v", "thr", "brk", "steer", "t", "gear", "x", "z", "livery_id") if k in lap}
         res = self._req("POST", "/rest/v1/rpc/submit_best_lap", {
             "p_secret": self.secret(), "p_driver": driver, "p_track": lap["track"],
             "p_layout": lap["layout"], "p_car_id": int(lap.get("car_id") or 0), "p_car": lap.get("car") or "",
@@ -83,10 +83,16 @@ class Cloud:
         return self._req("POST", "/rest/v1/rpc/remove_my_laps", {"p_secret": self.secret()})
 
     def leaderboard(self, track, layout, limit=50):
-        q = urllib.parse.urlencode({
-            "track": f"eq.{track}", "layout": f"eq.{layout}",
-            "select": "id,driver,car,car_id,lap_time,updated_at", "order": "lap_time.asc", "limit": str(limit)})
-        return self._req("GET", "/rest/v1/best_laps?" + q) or []
+        base = "id,driver,car,car_id,lap_time,updated_at"
+        for sel in (base + ",livery:trace->livery_id", base):       # (older servers: without the livery)
+            q = urllib.parse.urlencode({"track": f"eq.{track}", "layout": f"eq.{layout}", "select": sel,
+                                        "order": "lap_time.asc", "limit": str(limit)})
+            try:
+                return self._req("GET", "/rest/v1/best_laps?" + q) or []
+            except CloudError as ex:
+                if "livery" not in sel or "server said 4" not in str(ex):
+                    raise
+        return []
 
     def lap(self, lap_id):
         q = urllib.parse.urlencode({"id": f"eq.{int(lap_id)}",

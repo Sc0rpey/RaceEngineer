@@ -167,6 +167,7 @@ class AppAPI:
                 "gear": ui.get("gear"), "msg": ui.get("msg"), "cmp": ui.get("cmp"),
                 "ghost_name": ui.get("ghost_name"), "ghost_gap": ui.get("ghost_gap"),
                 "session_id": (e.session or {}).get("id"),
+                "livery_id": (e.session or {}).get("livery_id"),
             },
             "settings": {
                 "voice": voice_name, "voice_status": voice_status, "voices": presets,
@@ -358,10 +359,22 @@ class AppAPI:
                       "laps": len(laps), "valid": len(valid),
                       "rating": (d.get("rating") or {}).get("overall")},
             "progress": prog[-12:], "corner_loss": corner_loss,
+            "map": self._outline(prof),
             "rating": d.get("rating"), "setup": [list(x) for x in d.get("setup", [])[:5]],
             "summary": d.get("summary"),
             "all_time_best": _r((prof.get("ref") or {}).get("lap_time")) if not (prof.get("ref") or {}).get("provisional") else None,
+            "livery_id": d.get("livery_id") or (prof.get("ref") or {}).get("livery_id") or prof.get("livery_id"),
         }
+
+    @staticmethod
+    def _outline(prof):
+        """The track's shape (from your reference lap), ~150 points, for the page header."""
+        r = prof.get("ref") or {}
+        x, z = r.get("x") or [], r.get("z") or []
+        if len(x) < 50:
+            return None
+        step = max(1, len(x) // 150)
+        return [[round(x[i], 1), round(z[i], 1)] for i in range(0, len(x), step)]
 
     # ------------------------------------------------------------------ laps to compare
     def _choices(self, d):
@@ -375,7 +388,7 @@ class AppAPI:
             other = fl.get("car_id") not in (None, d.get("car_id"))
             ch.append({"key": "friend:" + os.path.basename(fl["_path"]), "label": fl["driver"],
                        "time": _r(fl["lap_time"]), "kind": "friend", "mine": False,
-                       "note": "other car" if other else (fl.get("car") or "")})
+                       "note": "other car" if other else (fl.get("car") or ""), "livery_id": fl.get("livery_id")})
         for l in d.get("laps", []):
             if l.get("trace"):
                 ch.append({"key": f"lap:{l['n']}", "label": f"Lap {l['n']}", "time": _r(l["time"]),
@@ -545,6 +558,7 @@ class AppAPI:
             self.board_cache[key] = (time.time(), rows)
         return dict(info, rows=[{"id": r["id"], "driver": r["driver"], "car": r.get("car") or f"car {r.get('car_id')}",
                                  "car_id": r.get("car_id"), "lap_time": r["lap_time"],
+                                 "livery_id": r.get("livery"),
                                  "date": (r.get("updated_at") or "")[:10]} for r in rows])
 
     def post_board_fetch(self, d):

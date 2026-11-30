@@ -325,6 +325,9 @@ class Engineer:
             "corners": len(self.profile.corners), "live": True}
         self.ui["track"] = f"{tel.track} - {tel.layout}"
         self.ui["car"] = car_name
+        if getattr(tel, "livery_id", -1) > 0:
+            self.session["livery_id"] = tel.livery_id
+            self.profile.d["livery_id"] = tel.livery_id
         # write it straight away, so the app switches to this track + car (and its setup
         # notes) even before the first lap
         self.save_session(allow_empty=True)
@@ -831,6 +834,8 @@ class Engineer:
         old_best = p.ref_time
         if valid and lap and (old_best is None or lap_time < old_best):
             p.set_reference(lap, lap_time)
+            if getattr(tel, "livery_id", -1) > 0:
+                p.d["ref"]["livery_id"] = tel.livery_id      # the car's look, for the leaderboard
             if self.cloud_enabled():
                 self.cloud_upload()
             if old_best is None:
@@ -944,6 +949,9 @@ class Engineer:
                "v": [round(x * 3.6, 1) for x in r["v"][::2]], "thr": r["thr"][::2], "brk": r["brk"][::2],
                "steer": r["steer"][::2], "t": r["t"][::2], "gear": r["gear"][::2],
                "x": [round(v, 1) for v in r["x"][::2]], "z": [round(v, 1) for v in r["z"][::2]]}
+        liv = r.get("livery_id") or d.get("livery_id")
+        if liv:
+            lap["livery_id"] = int(liv)
         return lap
 
     # ------------------------------------------------------------------ ghost

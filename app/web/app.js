@@ -268,6 +268,46 @@ function emptyChart(ctx, w, h, text) {
   lines.forEach((l, i) => ctx.fillText(l, w / 2, h / 2 + (i - (lines.length - 1) / 2) * 18));
 }
 
+
+/* ------------------------------------------------------------------ the car picture */
+const SIL = `<svg class="sil" viewBox="0 0 400 120">
+  <path d="M18 86 C20 70 34 64 60 60 L118 52 C140 38 168 26 206 24 L250 24 C276 26 300 38 322 52 L360 58 C378 62 388 70 386 84 L384 92 L18 92 Z" fill="#4a535f"/>
+  <path d="M150 50 C166 36 188 30 212 30 L246 30 C266 31 284 40 298 50 Z" fill="#232a33"/>
+  <path d="M24 80 L384 80" stroke="#5d6774" stroke-width="2"/>
+  <circle cx="104" cy="92" r="21" fill="#15191f"/><circle cx="104" cy="92" r="11" fill="#8c96a4"/>
+  <circle cx="312" cy="92" r="21" fill="#15191f"/><circle cx="312" cy="92" r="11" fill="#8c96a4"/></svg>`;
+function carImg(liveryId, cls = "") {
+  if (!liveryId || liveryId <= 0) return `<div class="studio ${cls}">${SIL}</div>`;
+  const u = s => `https://game.raceroom.com/store/image_redirect?id=${+liveryId}&size=${s}`;
+  return `<div class="studio ${cls}"><img loading="lazy" referrerpolicy="no-referrer" src="${u("big")}" alt=""
+    onerror="if(!this.dataset.f){this.dataset.f=1;this.src='${u("small")}'}else{this.outerHTML=SIL}"></div>`;
+}
+function trackSvg(map) {
+  if (!map || map.length < 10) return "";
+  let minx = 1e9, maxx = -1e9, minz = 1e9, maxz = -1e9;
+  for (const [x, z] of map) { minx = Math.min(minx, x); maxx = Math.max(maxx, x); minz = Math.min(minz, z); maxz = Math.max(maxz, z); }
+  const w = maxx - minx || 1, h = maxz - minz || 1;
+  const d = map.map(([x, z], i) => `${i ? "L" : "M"}${((x - minx) / w * 1000).toFixed(1)} ${((maxz - z) / h * (1000 * h / w)).toFixed(1)}`).join(" ") + "Z";
+  return `<svg class="trk" viewBox="-40 -40 1080 ${1000 * h / w + 80}" preserveAspectRatio="xMidYMid meet"><path d="${d}" fill="none" stroke="#f5b301" stroke-width="14" stroke-linejoin="round"/></svg>`;
+}
+const IC = {
+  best: '<svg viewBox="0 0 24 24"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5M9 2h6"/></svg>',
+  avg: '<svg viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>',
+  cons: '<svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>',
+  laps: '<svg viewBox="0 0 24 24"><path d="M4 21V4l8 3 8-3v11l-8 3-8-3"/></svg>',
+  rate: '<svg viewBox="0 0 24 24"><path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/></svg>',
+};
+function sparks() {
+  $$("canvas.spark").forEach(c => {
+    const vals = JSON.parse(c.dataset.v || "[]"); if (vals.length < 2) return;
+    const dpr = window.devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight;
+    c.width = w * dpr; c.height = h * dpr; const ctx = c.getContext("2d"); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const lo = Math.min(...vals), hi = Math.max(...vals), Y = v => 3 + (h - 6) * (v - lo) / Math.max(1e-6, hi - lo);
+    ctx.strokeStyle = c.dataset.c || css("--accent"); ctx.lineWidth = 1.6; ctx.beginPath();
+    vals.forEach((v, i) => { const x = w * i / (vals.length - 1); i ? ctx.lineTo(x, Y(v)) : ctx.moveTo(x, Y(v)); }); ctx.stroke();
+  });
+}
+
 /* ------------------------------------------------------------------ dashboard */
 const ICON_WRENCH = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/></svg>';
 const ICON_RADIO = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M3 11v2M7 7v10M11 4v16M15 8v8M19 10v4"/></svg>';
@@ -286,18 +326,28 @@ function renderDash() {
   renderLiveBar();
   const k = $("#d-kpis");
   if (!d || d.error) {
+    $("#d-hero").innerHTML = "";
     k.innerHTML = ""; $("#d-corners").innerHTML = ""; $("#d-rating").innerHTML = ""; $("#d-notes").innerHTML =
       `<div class="empty"><b>Welcome to Race Engineer</b>Start RaceRoom, get in the car and drive a few laps.<br>Everything shows up here as you drive.</div>`;
     lapChart($("#ch-laps"), { laps: [] }); progChart($("#ch-prog"), { progress: [] }); return;
   }
   const t = d.tiles;
-  const kpi = (cls, l, v, s, vcls = "") => `<div class="kpi ${cls}"><div class="l">${l}</div><div class="v num ${vcls}">${v}</div><div class="s">${s}</div></div>`;
+  const liv = d.live && S.st?.live.livery_id ? S.st.live.livery_id : d.livery_id;
+  $("#d-hero").innerHTML = `<div class="hero2">${trackSvg(d.map)}
+      <div style="position:relative;z-index:1;min-width:0"><div class="k">${d.live ? '<span class="dot on"></span>Live session' : "Session"} \u00b7 ${esc((d.types || []).join(" / ") || "Practice")}</div>
+        <h2>${esc(d.track)}</h2><div class="meta"><span>${esc(d.layout)}</span><span class="faint">\u2022</span><span>${esc(d.date)}</span>
+        <span class="faint">\u2022</span><span>${t.laps} laps</span></div></div>
+      <div class="bestbox"><div class="l">Best lap</div><div class="v num">${t.best ? fmt(t.best) : "--"}</div><div class="s">${d.all_time_best ? "All-time best " + fmt(d.all_time_best) : ""}</div></div>
+      <div class="car">${carImg(liv)}<div class="cn">${esc(d.car)}</div></div></div>`;
+  const lapsT = (d.laps || []).filter(l => l.valid).map(l => -l.time);
+  const kpi = (cls, l, v, s, vcls = "", spark = null) => `<div class="kpi ${cls}"><span class="ic">${IC[cls] || ""}</span><div class="l">${l}</div><div class="v num ${vcls}">${v}</div><div class="s">${s}</div>${spark && spark.length > 1 ? `<canvas class="spark" data-v="${JSON.stringify(spark)}"></canvas>` : ""}</div>`;
   k.innerHTML =
     kpi("best", "Best lap", t.best ? fmt(t.best) : "--", d.all_time_best ? `All-time ${fmt(d.all_time_best)}` : "this session", t.best ? "pb" : "") +
-    kpi("", "Average lap", t.avg ? fmt(t.avg) : "--", "clean laps, best 80%") +
-    kpi("", "Consistency", t.cons != null ? "±" + t.cons.toFixed(2) + "s" : "--", t.cons == null ? "needs 3 clean laps" : (t.cons < 0.3 ? "very consistent" : t.cons < 0.6 ? "solid" : "room to improve")) +
-    kpi("", "Clean laps", `${t.valid}<span class="faint" style="font-size:18px"> / ${t.laps}</span>`, t.laps - t.valid ? `${t.laps - t.valid} didn't count` : "all counted") +
+    kpi("avg", "Average lap", t.avg ? fmt(t.avg) : "--", "clean laps, best 80%", "", lapsT.slice(-12)) +
+    kpi("cons", "Consistency", t.cons != null ? "±" + t.cons.toFixed(2) + "s" : "--", t.cons == null ? "needs 3 clean laps" : (t.cons < 0.3 ? "very consistent" : t.cons < 0.6 ? "solid" : "room to improve")) +
+    kpi("laps", "Clean laps", `${t.valid}<span class="faint" style="font-size:18px"> / ${t.laps}</span>`, t.laps - t.valid ? `${t.laps - t.valid} didn't count` : "all counted") +
     kpi("rate", "Race rating", t.rating != null ? `${t.rating}<span class="faint" style="font-size:18px"> / 100</span>` : "--", t.rating != null ? "after the flag" : "finish a race", t.rating != null ? "acc" : "");
+  sparks();
   lapChart($("#ch-laps"), d); progChart($("#ch-prog"), d);
   // corner losses
   const cl = d.corner_loss || [];
@@ -541,11 +591,18 @@ function renderBoard() {
   if (S.lbFilter === "friends") rows = rows.filter(x => x.driver === me || fr.has(x.driver.toLowerCase()));
   $("#lb-status").textContent = r.error || (r.track ? `${r.track} · ${r.layout} · best lap per driver and car` : "");
   const best = rows.length ? rows[0].lap_time : 0;
+  const order = [1, 0, 2];
+  $("#lb-podium").innerHTML = rows.length >= 2 ? order.filter(i => rows[i]).map(i => { const x = rows[i];
+    return `<div class="pod p${i + 1}"><span class="place">${i + 1}</span>${carImg(x.livery_id)}
+      <div class="who"><b>${esc(x.driver)}</b>${x.driver === me ? '<span class="badge acc">You</span>' : fr.has(x.driver.toLowerCase()) ? '<span class="badge pb">Friend</span>' : ""}</div>
+      <div class="muted" style="font-size:12px">${esc(x.car)}</div>
+      <div class="row"><span class="tm num">${fmt(x.lap_time)}</span><span class="sp"></span><span class="gp">${i ? "+" + (x.lap_time - best).toFixed(3) : "Fastest"}</span></div>
+      ${x.driver === me ? "" : `<div class="acts"><button class="btn sm" data-cmp="${x.id}">Compare</button><button class="btn sm" data-rp="${x.id}">Replay</button></div>`}</div>`; }).join("") : "";
   $("#lb-rows").innerHTML = rows.map((x, i) => {
     const isMe = x.driver === me, isFr = fr.has(x.driver.toLowerCase());
     return `<tr class="${isMe ? "me" : ""} ${i === 0 ? "p1" : ""}"><td class="pos">${i + 1}</td>
       <td><b>${esc(x.driver)}</b> ${isMe ? '<span class="badge acc">You</span>' : isFr ? '<span class="badge pb">Friend</span>' : ""}</td>
-      <td class="muted">${esc(x.car)}</td><td class="r num" style="font-size:15px">${fmt(x.lap_time)}</td>
+      <td><div class="carc">${carImg(x.livery_id, "thumb")}<span class="muted">${esc(x.car)}</span></div></td><td class="r num" style="font-size:15px">${fmt(x.lap_time)}</td>
       <td class="r num muted">${i ? "+" + (x.lap_time - best).toFixed(3) : ""}</td>
       <td class="r">${isMe ? "" : `<button class="btn sm" data-cmp="${x.id}">Compare</button> <button class="btn sm" data-rp="${x.id}">Replay</button>`}</td></tr>`;
   }).join("");

@@ -27,6 +27,7 @@ class Telemetry:
     layout_id: int = -1
     layout_len: float = 0.0
     car_id: int = -1
+    livery_id: int = -1
     car_class_id: int = -1
     car_length: float = 4.5
     session_type: int = -1        # 0 practice, 1 qualify, 2 race, 3 warmup
@@ -229,6 +230,7 @@ def convert(s, drivers=None):
     t.track_id, t.layout_id = s.track_id, s.layout_id
     t.layout_len = s.layout_length
     t.car_id = s.vehicle_info.model_id
+    t.livery_id = s.vehicle_info.livery_id
     t.car_class_id = s.vehicle_info.class_id
     t.car_length = s.vehicle_info.car_length if s.vehicle_info.car_length > 1 else 4.5
     t.session_type, t.session_phase = s.session_type, s.session_phase
