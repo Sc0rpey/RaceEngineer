@@ -92,6 +92,8 @@ class AppAPI:
             return self._page()
         if path.startswith("/app/static/"):
             return self._static(path[len("/app/static/"):])
+        if path.startswith("/app/car/"):
+            return self._car_image(path[len("/app/car/"):], query.get("s", ["big"])[0])
         if not path.startswith("/api/"):
             return 404, "text/plain", b"not found"
         if path == "/api/bye" and query.get("t", [""])[0] == self.token:
@@ -127,6 +129,53 @@ class AppAPI:
             return 500, "text/plain", b"app page missing"
         html = html.replace("__TOKEN__", self.token).replace("__VERSION__", str(getattr(self.e, "version", "")))
         return 200, "text/html; charset=utf-8", html.encode("utf-8")
+
+    def _car_image(self, lid, size):
+        """RaceRoom's picture of a livery, fetched once from the RaceRoom store and kept on this
+        PC (app/data/car_images), so it also shows without internet afterwards."""
+        if not lid.isdigit() or size not in ("big", "small"):
+            return 404, "text/plain", b"not found"
+        folder = os.path.join(self.data_dir, "car_images")
+        path = os.path.join(folder, f"{int(lid)}_{size}")
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+            if data:
+                return 200, self._img_type(data), data
+            if time.time() - os.path.getmtime(path) < 7 * 86400:
+                return 404, "text/plain", b"not found"      # we know there's no picture (asked this week)
+        except OSError:
+            pass
+        import urllib.request
+        url = f"https://game.raceroom.com/store/image_redirect?id={int(lid)}&size={size}"
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 RaceEngineer"})
+            with urllib.request.urlopen(req, timeout=10) as r:
+                data = r.read(3_000_000)
+            if not self._img_type(data).startswith("image/"):
+                raise ValueError("not an image")
+        except Exception as ex:
+            print(f"[car image] {lid}: {ex}")
+            if "404" in str(ex) or "not an image" in str(ex):
+                os.makedirs(folder, exist_ok=True)
+                open(path, "wb").close()                    # don't ask again for a missing one
+            return 404, "text/plain", b"not found"
+        os.makedirs(folder, exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(data)
+        return 200, self._img_type(data), data
+
+    @staticmethod
+    def _img_type(data):
+        if data[:8] == b"\x89PNG\r\n\x1a\n":
+            return "image/png"
+        if data[:3] == b"\xff\xd8\xff":
+            return "image/jpeg"
+        if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+            return "image/webp"
+        if data[:6] in (b"GIF87a", b"GIF89a"):
+            return "image/gif"
+        return "application/octet-stream"
 
     def _static(self, rel):
         rel = rel.split("?")[0]

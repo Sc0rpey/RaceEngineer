@@ -278,7 +278,7 @@ const SIL = `<svg class="sil" viewBox="0 0 400 120">
   <circle cx="312" cy="92" r="21" fill="#15191f"/><circle cx="312" cy="92" r="11" fill="#8c96a4"/></svg>`;
 function carImg(liveryId, cls = "") {
   if (!liveryId || liveryId <= 0) return `<div class="studio ${cls}">${SIL}</div>`;
-  const u = s => `https://game.raceroom.com/store/image_redirect?id=${+liveryId}&size=${s}`;
+  const u = s => `/app/car/${+liveryId}?s=${s}`;        // fetched once from RaceRoom, then kept on this PC
   return `<div class="studio ${cls}"><img loading="lazy" referrerpolicy="no-referrer" src="${u("big")}" alt=""
     onerror="if(!this.dataset.f){this.dataset.f=1;this.src='${u("small")}'}else{this.outerHTML=SIL}"></div>`;
 }
