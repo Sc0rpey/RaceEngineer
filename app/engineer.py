@@ -105,6 +105,7 @@ class Engineer:
             except Exception:
                 pass
         self.messages = deque(maxlen=8)
+        self.radio_log = deque(maxlen=60)       # (time, text, priority) - the app's radio log
         self.welcomed = False
 
     # ------------------------------------------------------------------ talk
@@ -144,6 +145,7 @@ class Engineer:
             self.cooldown[key] = now
         self.ui["msg"] = text
         self.messages.appendleft(text)
+        self.radio_log.appendleft((time.strftime("%H:%M:%S"), text, prio))
         self.voice.say(text, prio)
         return True
 
@@ -1247,6 +1249,10 @@ class Engineer:
         if not text:
             return None
         notes = self.load_notes()
+        for old in notes.get(profile_file, []):      # a newer change replaces any test still running
+            if old.get("result") is None:
+                old["result"] = "Not tested - another change came after it."
+                old["untested"] = True
         note = {"date": time.strftime("%Y-%m-%d %H:%M"), "note": text, "label": label,
                 "baseline": self._baseline(profile_file), "balance_before": dict(self.last_balance),
                 "result": None, "change_key": change_key}
@@ -1694,6 +1700,7 @@ class Engineer:
         ui["delta"] = tel.delta_best
         ui["corner"] = corner["id"] if corner else None
         ui["corner_label"] = self.cn(corner["id"], short=True) if corner else None
+        ui["x"], ui["z"] = tel.pos_x, tel.pos_z
         ui["ref_min"] = None
         if corner and p.ref:
             ui["ref_min"] = kmh(min(p.ref["v"][corner["s0"]:corner["s1"] + 1]))

@@ -129,16 +129,27 @@ app\config.json.
 - Top: the session you're looking at (click it to pick another one) and
   "Ask your engineer" - type a question, he answers on the radio.
 - DASHBOARD: live strip while you drive (lap, last lap, delta, fuel,
-  tyres, last radio call), best / average lap, consistency, lap-by-lap
-  graph (hover a dot for details; purple = best, hollow = didn't count),
-  your progress on this track + car, time lost per corner, race rating,
-  tips and setup ideas. Updates live while you drive.
+  tyres, last radio call), a yellow dot that drives round the track map
+  with you (and the corner you're in), best / average lap, consistency,
+  lap-by-lap graph (hover a dot for details; purple = best, hollow =
+  didn't count), your progress on this track + car, time lost per corner,
+  a track map coloured by where you lose time (outside races), race rating,
+  tips and setup ideas, and "Every lap": each lap with its gap to your
+  best, the corner where it lost most, and why a lap didn't count.
+  Updates live while you drive.
+- RADIO (top): everything the engineer said, newest first - for when you
+  missed a call. The number shows how many you haven't read.
+- MY RECORDS: your personal best on every track + car you've driven, with
+  the car picture. Click one to open that session.
+- KEYBOARD: keys 1-8 jump between the pages (hover a page name to see its
+  number); Tab + Enter works everywhere.
 - SETTINGS: voice, record your voice, volume, radio level, coaching,
   spotter, your radio button, overlay, in-game overlay position / size,
   OBS link + Steam launch option (copy buttons), leaderboard, shortcuts.
 - COMPARE LAPS: pick any two laps (or your all-time best) and see the
   time gap along the whole lap, speed, throttle and brake on top of each
-  other, with the corners marked - and where you gain or lose time.
+  other, with the corners marked - and where you gain or lose time. The
+  small track map on the right shows where on the track your mouse is.
 - CAR PICTURES: the dashboard and the leaderboard show the car each lap was
   driven in, with its livery - RaceRoom's own pictures, loaded from the
   RaceRoom store (needs internet; otherwise you see a plain car outline).
@@ -150,6 +161,8 @@ app\config.json.
   to see just you and them (you = arrow, friends = star). Your best laps upload automatically, including
   each new personal best. "Compare" or "Replay" next to a driver puts
   their lap against your best. Switching it off removes your laps again.
+  "Your next target" (right) = the driver one place above you, the gap,
+  and "Where is he faster?" to compare straight away.
   Your name is protected: only your PC can post laps under it.
 - GHOST REPLAY: Leaderboard > "Replay" next to a driver (or the Ghost
   replay page for any two laps). Like a replay in the game, seen from above:
@@ -172,6 +185,8 @@ app\config.json.
   (green), in driving order. Type the real corner number (e.g. 5) or a
   name (e.g. Bus Stop) once per track - the radio, overlay and graphs then
   use your names. "Practice" = the engineer only coaches that corner.
+  The track map next to the list shows each corner's number - hover a row
+  to light it up, click a number on the map to jump to its name box.
 - COMPARE WITH A FRIEND: Compare laps > share button (arrow up) saves a
   small .relap file - send it to your friend (Discord etc.). They use the
   import button (arrow down) and can put your lap against theirs.
@@ -188,6 +203,9 @@ app\config.json.
   After 3 clean laps the engineer tells you over the radio if it made you
   faster or slower and if the car's balance changed. All notes are kept
   per track + car with the verdict, so you build your own setup history.
+  Each change gets a badge: Helped / Slower (with the lap-time difference),
+  No difference, Testing 1/3 (bars fill as you drive) or Not tested (you
+  made another change, or closed the app, before the 3 laps).
 
 PRACTICE MODE
 Click "Practice" next to a corner on the app's Corners page (or F4). The engineer then only talks about that

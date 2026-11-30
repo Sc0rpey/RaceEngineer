@@ -215,6 +215,7 @@ class AppAPI:
                 "tyre": _r(ui.get("tyre"), 3), "delta": _r(ui.get("delta"), 3), "speed": _r(ui.get("speed"), 1),
                 "gear": ui.get("gear"), "msg": ui.get("msg"), "cmp": ui.get("cmp"),
                 "ghost_name": ui.get("ghost_name"), "ghost_gap": ui.get("ghost_gap"),
+                "x": _r(ui.get("x"), 1), "z": _r(ui.get("z"), 1), "corner_label": ui.get("corner_label"),
                 "session_id": (e.session or {}).get("id"),
                 "livery_id": (e.session or {}).get("livery_id"),
             },
@@ -242,6 +243,7 @@ class AppAPI:
             "focus": e.focus, "focus_label": e.cn(e.focus) if e.focus else None,
             "corners": [{"id": c["id"], "label": e.cn(c["id"])} for c in (e.profile.corners if e.profile else [])],
             "rec": rec,
+            "radio": [{"t": t, "text": x, "p": pr} for t, x, pr in list(getattr(e, "radio_log", []))[:40]],
             "cloud_report": getattr(e, "cloud_report", None),
         }
 
@@ -381,7 +383,14 @@ class AppAPI:
         prof = self._profile(d.get("profile")) or {}
         names = prof.get("corner_names")
         lab = lambda cid: label_for(names, cid, True)
-        laps = [{"n": l["n"], "time": _r(l["time"]), "valid": bool(l["valid"]), "why": l.get("why")}
+        def worst(l):
+            c = l.get("corners") or {}
+            if not c:
+                return None
+            cid, loss = max(c.items(), key=lambda kv: kv[1])
+            return {"label": lab(int(cid)), "loss": _r(loss)} if loss > 0.02 else None
+        laps = [{"n": l["n"], "time": _r(l["time"]), "valid": bool(l["valid"]), "why": l.get("why"),
+                 "worst": worst(l)}
                 for l in d.get("laps", []) if l.get("time")]
         valid = [l["time"] for l in laps if l["valid"]]
         clean = sorted(valid)[:max(1, int(len(valid) * 0.8))] if valid else []
@@ -409,6 +418,9 @@ class AppAPI:
                       "rating": (d.get("rating") or {}).get("overall")},
             "progress": prog[-12:], "corner_loss": corner_loss,
             "map": self._outline(prof),
+            "map_step": max(1, len((prof.get("ref") or {}).get("x") or [1]) // 150),
+            "corners": [{"id": c["id"], "label": lab(c["id"]), "s0": c["s0"], "s1": c["s1"], "apex": c["apex"]}
+                        for c in prof.get("corners", [])],
             "rating": d.get("rating"), "setup": [list(x) for x in d.get("setup", [])[:5]],
             "summary": d.get("summary"),
             "all_time_best": _r((prof.get("ref") or {}).get("lap_time")) if not (prof.get("ref") or {}).get("provisional") else None,
@@ -424,6 +436,28 @@ class AppAPI:
             return None
         step = max(1, len(x) // 150)
         return [[round(x[i], 1), round(z[i], 1)] for i in range(0, len(x), step)]
+
+    # ------------------------------------------------------------------ records
+    def get_records(self, q):
+        """Your best lap on every track + car, with the latest session there."""
+        latest = {}
+        for p in self._files():
+            d = self._load(p)
+            if d and d.get("profile") and d["profile"] not in latest and d.get("laps"):
+                latest[d["profile"]] = d.get("id")
+        out = []
+        for p in glob.glob(os.path.join(self.data_dir, "*__car*.json")):
+            d = self._load(p)
+            r = (d or {}).get("ref") or {}
+            if not d or not r.get("lap_time") or r.get("provisional"):
+                continue
+            pf = os.path.basename(p)
+            out.append({"profile": pf, "track": d.get("track"), "layout": d.get("layout"), "car": d.get("car_name"),
+                        "lap_time": _r(r["lap_time"]), "date": r.get("date"), "laps": d.get("laps_valid", 0),
+                        "livery_id": r.get("livery_id") or d.get("livery_id"), "session": latest.get(pf),
+                        "corners": len(d.get("corners", []))})
+        out.sort(key=lambda x: x.get("date") or "", reverse=True)
+        return {"records": out}
 
     # ------------------------------------------------------------------ laps to compare
     def _choices(self, d):
@@ -670,8 +704,18 @@ class AppAPI:
         if not d:
             return {"error": "Pick a session first."}
         pf = d.get("profile")
-        notes = self.e.load_notes().get(pf, [])
-        pending = any(n.get("result") is None for n in notes)
+        notes = [dict(n) for n in self.e.load_notes().get(pf, [])]
+        live = self.e.pending_note
+        pending = False
+        for i, n in enumerate(notes):
+            if n.get("result") is None:
+                if live and live[0] == pf and live[1] == i:
+                    pending = True
+                    n["laps_done"] = len(getattr(self.e, "notes_after", []) or [])
+                else:       # the app was closed before the 3 test laps - nothing is testing it now
+                    n["result"] = "Not tested - the app was closed before 3 clean laps."
+                    n["untested"] = True
+            n.pop("baseline", None); n.pop("balance_before", None)
         sug = None if pending else self.e.setup_suggestion(pf)
         from setup_analyzer import GROUP_NAMES
         locks = sorted(self.e.car_locks(pf))

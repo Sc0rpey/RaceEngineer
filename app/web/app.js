@@ -45,16 +45,16 @@ function confirmBox(title, text, yes = "OK") {
 const S = { page: "dash", sessions: [], sid: null, followLive: true, session: null, st: null, cmp: null, board: null,
             lbFilter: "all", choices: null, sel: { a: null, b: null } };
 
-const TITLES = { dash: "Dashboard", cmp: "Compare laps", replay: "Ghost replay", board: "Leaderboard",
+const TITLES = { records: "My records", dash: "Dashboard", cmp: "Compare laps", replay: "Ghost replay", board: "Leaderboard",
                  corners: "Corners", setup: "Setup", settings: "Settings" };
 
 function show(page) {
   S.page = page;
   $$("#nav a").forEach(a => a.classList.toggle("on", a.dataset.p === page));
-  const welcome = !S.sessions.length && page !== "settings";
+  const welcome = !S.sessions.length && page !== "settings" && page !== "records";
   $$(".page").forEach(p => p.classList.toggle("on", p.id === (welcome ? "p-welcome" : "p-" + page)));
   $("#h-title").textContent = TITLES[page];
-  $("#picker").style.visibility = page === "settings" ? "hidden" : "visible";
+  $("#picker").style.visibility = page === "settings" || page === "records" ? "hidden" : "visible";
   try { localStorage.setItem("re_page", page); } catch (e) {}
   renderPage(true);
 }
@@ -68,13 +68,14 @@ function renderPage(force) {
   else if (S.page === "corners") loadCorners(force);
   else if (S.page === "setup") loadSetup(force);
   else if (S.page === "settings") renderSettings();
+  else if (S.page === "records") loadRecords();
 }
 
 /* ------------------------------------------------------------------ live state */
 async function pollState() {
   try {
     const st = await api("state");
-    S.st = st; renderLive(st);
+    S.st = st; renderLive(st); renderRadio(st);
     if (S.page === "settings") renderSettings();
   } catch (e) {
     $("#livest").textContent = "App not running"; $("#livedot").className = "dot";
@@ -98,7 +99,7 @@ function renderLive(st) {
   const s = st.settings;
   $("#askkey").textContent = s.radio_wheel ? `Btn ${s.radio_wheel}` : (s.radio_key || "Ins").replace("INSERT", "Ins");
   $("#ask").classList.toggle("listening", s.listening);
-  if (S.page === "dash" && S.session && S.session.live) renderLiveBar();
+  if (S.page === "dash" && S.session && S.session.live) { renderLiveBar(); moveLiveCar(); }
   if (st.cloud_report && S.resendSince && st.cloud_report[0] >= S.resendSince) {
     S.resendSince = null;
     const lines = st.cloud_report[2].length ? st.cloud_report[2] : ["Nothing to send - drive a clean lap first."];
@@ -106,6 +107,29 @@ function renderLive(st) {
     if (S.page === "board") loadBoard(true);
   }
 }
+let radioSeen = null;
+function renderRadio(st, open) {
+  const log = st.radio || [];
+  const key = log.length ? log[0].t + log[0].text : "";
+  if (radioSeen === null) radioSeen = key;
+  const unread = log.findIndex(m => m.t + m.text === radioSeen);
+  const n = unread < 0 ? log.length : unread;
+  $("#radiocount").style.display = n && !$("#radiopop").classList.contains("on") ? "inline-flex" : "none";
+  $("#radiocount").textContent = n > 9 ? "9+" : n;
+  if (open || $("#radiopop").classList.contains("on")) {
+    radioSeen = key;
+    $("#radiopop").innerHTML = `<div class="grp">Engineer radio</div>` + (log.map(m => `<div class="msg p${m.p}"><span class="tm">${esc(m.t.slice(0, 5))}</span><span>${esc(m.text)}</span></div>`).join("") ||
+      '<div class="empty">Nothing said yet</div>');
+  }
+}
+$("#radiobtn").onclick = ev => {
+  ev.stopPropagation(); const p = $("#radiopop");
+  if (p.classList.contains("on")) return p.classList.remove("on");
+  const r = $("#radiobtn").getBoundingClientRect();
+  p.style.left = Math.max(10, r.right - 440) + "px"; p.style.top = (r.bottom + 8) + "px";
+  p.classList.add("on"); renderRadio(S.st, true); $("#radiocount").style.display = "none";
+};
+document.addEventListener("click", e => { if (!$("#radiopop").contains(e.target) && e.target !== $("#radiobtn")) $("#radiopop").classList.remove("on"); });
 $("#upd").onclick = async () => { await api("update_check", {}); toast("Checking for updates...", "", "Updates"); };
 
 /* ------------------------------------------------------------------ sessions + picker */
@@ -288,7 +312,20 @@ function trackSvg(map) {
   for (const [x, z] of map) { minx = Math.min(minx, x); maxx = Math.max(maxx, x); minz = Math.min(minz, z); maxz = Math.max(maxz, z); }
   const w = maxx - minx || 1, h = maxz - minz || 1;
   const d = map.map(([x, z], i) => `${i ? "L" : "M"}${((x - minx) / w * 1000).toFixed(1)} ${((maxz - z) / h * (1000 * h / w)).toFixed(1)}`).join(" ") + "Z";
-  return `<svg class="trk" viewBox="-40 -40 1080 ${1000 * h / w + 80}" preserveAspectRatio="xMidYMid meet"><path d="${d}" fill="none" stroke="#f5b301" stroke-width="14" stroke-linejoin="round"/></svg>`;
+  S.trkTf = { minx, maxz, w, h };
+  return `<svg class="trk" viewBox="-40 -40 1080 ${1000 * h / w + 80}" preserveAspectRatio="xMidYMid meet"><path d="${d}" fill="none" stroke="#f5b301" stroke-width="14" stroke-linejoin="round"/>
+    <g id="heropos" style="display:none"><circle r="46" fill="#f5b301" opacity=".25" class="pulse"/><circle r="22" fill="#f5b301" stroke="#0b0f14" stroke-width="5"/>
+    <text id="heropos-cn" x="40" y="16" fill="#fff" font-size="50" font-weight="700" font-family="Barlow Semi Condensed, Segoe UI"></text></g></svg>`;
+}
+function moveLiveCar() {
+  const g = $("#heropos"), L = S.st && S.st.live, T = S.trkTf;
+  const on = !!(g && T && L && L.status === "driving" && L.x != null && S.session && S.session.live);
+  const svg = g && g.closest("svg"); if (svg) svg.classList.toggle("live", on);
+  if (!g) return;
+  g.style.display = on ? "" : "none"; if (!on) return;
+  const px = (L.x - T.minx) / T.w * 1000, pz = (T.maxz - L.z) / T.h * (1000 * T.h / T.w);
+  g.style.transform = `translate(${px.toFixed(1)}px, ${pz.toFixed(1)}px)`;
+  $("#heropos-cn").textContent = L.corner_label || "";
 }
 const IC = {
   best: '<svg viewBox="0 0 24 24"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5M9 2h6"/></svg>',
@@ -339,15 +376,17 @@ function renderDash() {
         <span class="faint">\u2022</span><span>${t.laps} laps</span></div></div>
       <div class="bestbox"><div class="l">Best lap</div><div class="v num">${t.best ? fmt(t.best) : "--"}</div><div class="s">${d.all_time_best ? "All-time best " + fmt(d.all_time_best) : ""}</div></div>
       <div class="car">${carImg(liv)}<div class="cn">${esc(d.car)}</div></div></div>`;
+  moveLiveCar();
   const lapsT = (d.laps || []).filter(l => l.valid).map(l => -l.time);
   const kpi = (cls, l, v, s, vcls = "", spark = null) => `<div class="kpi ${cls}"><span class="ic">${IC[cls] || ""}</span><div class="l">${l}</div><div class="v num ${vcls}">${v}</div><div class="s">${s}</div>${spark && spark.length > 1 ? `<canvas class="spark" data-v="${JSON.stringify(spark)}"></canvas>` : ""}</div>`;
   k.innerHTML =
     kpi("best", "Best lap", t.best ? fmt(t.best) : "--", d.all_time_best ? `All-time ${fmt(d.all_time_best)}` : "this session", t.best ? "pb" : "") +
-    kpi("avg", "Average lap", t.avg ? fmt(t.avg) : "--", "clean laps, best 80%", "", lapsT.slice(-12)) +
+    kpi("avg", "Average lap", t.avg ? fmt(t.avg) : "--", "typical clean lap", "", lapsT.slice(-12)) +
     kpi("cons", "Consistency", t.cons != null ? "±" + t.cons.toFixed(2) + "s" : "--", t.cons == null ? "needs 3 clean laps" : (t.cons < 0.3 ? "very consistent" : t.cons < 0.6 ? "solid" : "room to improve")) +
     kpi("laps", "Clean laps", `${t.valid}<span class="faint" style="font-size:18px"> / ${t.laps}</span>`, t.laps - t.valid ? `${t.laps - t.valid} didn't count` : "all counted") +
     kpi("rate", "Race rating", t.rating != null ? `${t.rating}<span class="faint" style="font-size:18px"> / 100</span>` : "--", t.rating != null ? "after the flag" : "finish a race", t.rating != null ? "acc" : "");
   sparks();
+  renderLapTable(d);
   lapChart($("#ch-laps"), d); progChart($("#ch-prog"), d);
   // corner losses
   const cl = d.corner_loss || [];
@@ -358,7 +397,8 @@ function renderDash() {
   }
   // rating
   const r = d.rating;
-  if (!r) $("#d-rating").innerHTML = `<div class="empty">Your rating appears when you finish a race</div>`;
+  $("#d-rating-h").textContent = r ? "Race rating" : "Where you lose time";
+  if (!r) $("#d-rating").innerHTML = heatMap(d) || `<div class="empty">Your rating appears when you finish a race</div>`;
   else {
     const lab = { pace: "Pace", consistency: "Consistency", racecraft: "Racecraft", clean: "Clean racing", management: "Race mgmt" };
     $("#d-rating").innerHTML = `<div class="rating-big"><b class="num">${r.overall}</b><span>/ 100</span>${r.grade ? `<span class="badge acc" style="margin-left:auto">${esc(r.grade)}</span>` : ""}</div>` +
@@ -374,6 +414,54 @@ function renderDash() {
   let tipNo = 0;
   $("#d-notes").innerHTML = items.length ? items.map(([cls, a, b]) => `<div class="it ${cls}"><span class="n">${cls === "warn" ? "!" : cls === "set" ? ICON_WRENCH : cls === "sum" ? ICON_RADIO : ++tipNo}</span><p>${esc(a)}${b ? `<small>${esc(b)}</small>` : ""}</p></div>`).join("")
     : `<div class="empty">Tips appear after a few laps</div>`;
+}
+
+function heatMap(d) {
+  const m = d.map, step = d.map_step || 1;
+  if (!m || m.length < 10) return "";
+  let minx = 1e9, maxx = -1e9, minz = 1e9, maxz = -1e9;
+  for (const [x, z] of m) { minx = Math.min(minx, x); maxx = Math.max(maxx, x); minz = Math.min(minz, z); maxz = Math.max(maxz, z); }
+  const W = 300, H = 220, sc = Math.min((W - 30) / (maxx - minx || 1), (H - 30) / (maxz - minz || 1));
+  const ox = (W - (maxx - minx) * sc) / 2, oy = (H - (maxz - minz) * sc) / 2;
+  const P = ([x, z]) => `${(ox + (x - minx) * sc).toFixed(1)} ${(oy + (maxz - z) * sc).toFixed(1)}`;
+  const loss = Object.fromEntries((d.corner_loss || []).map(c => [c.id, c.loss]));
+  const mx = Math.max(0.05, ...Object.values(loss));
+  let svg = `<path d="M${m.map(P).join(" L")} Z" fill="none" stroke="#2a3340" stroke-width="9" stroke-linejoin="round" stroke-linecap="round"/>`;
+  for (const c of d.corners || []) {
+    const v = loss[c.id]; if (v == null) continue;
+    const i0 = Math.floor(c.s0 / step), i1 = Math.min(m.length - 1, Math.ceil(c.s1 / step)); if (i1 <= i0) continue;
+    const t = Math.max(0, v) / mx, col = t > .66 ? "#f05252" : t > .33 ? "#f5b301" : "#22c55e";
+    svg += `<path d="M${m.slice(i0, i1 + 1).map(P).join(" L")}" fill="none" stroke="${col}" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>`;
+    const [ax, az] = m[Math.min(m.length - 1, Math.round(c.apex / step))];
+    svg += `<text x="${(ox + (ax - minx) * sc).toFixed(1)}" y="${(oy + (maxz - az) * sc - 9).toFixed(1)}" fill="#c3cbd5" font-size="10" font-family="Barlow SC, Segoe UI" font-weight="700" text-anchor="middle">${esc(c.label)}</text>`;
+  }
+  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block">${svg}</svg>
+    <div class="row mt-s" style="font-size:11.5px;gap:12px"><span><span class="dot" style="background:#22c55e;display:inline-block"></span> on your best</span><span><span class="dot" style="background:#f5b301;display:inline-block"></span> some time</span><span><span class="dot" style="background:#f05252;display:inline-block"></span> most time</span></div>`;
+}
+
+function renderLapTable(d) {
+  const laps = d.laps || [], good = laps.filter(l => l.valid).map(l => l.time), best = good.length ? Math.min(...good) : null;
+  const worstGap = Math.max(0.3, ...laps.filter(l => l.valid).map(l => l.time - best));
+  $("#lt-sub").textContent = laps.length ? `${laps.length} laps \u00b7 newest first` : "";
+  $("#d-laps").innerHTML = laps.slice().reverse().slice(0, 40).map(l => {
+    const dlt = best != null ? l.time - best : null, isBest = l.valid && l.time === best;
+    const bar = l.valid && dlt != null ? `<span style="display:inline-block;width:70px;height:6px;border-radius:4px;background:var(--panel-3);vertical-align:middle;margin-left:10px;overflow:hidden"><span style="display:block;height:100%;width:${Math.min(100, 100 * dlt / worstGap)}%;background:${dlt < 0.15 ? "var(--green)" : dlt < 0.5 ? "var(--accent)" : "var(--red)"}"></span></span>` : "";
+    return `<tr><td class="pos" style="width:70px">${l.n}</td><td class="r num" style="font-size:15px;${isBest ? "color:var(--purple)" : l.valid ? "" : "color:var(--faint)"}">${fmt(l.time)}</td>
+      <td class="r num ${isBest ? "pb" : "muted"}">${isBest ? "Best" : dlt != null && l.valid ? "+" + dlt.toFixed(3) : "-"}${bar}</td>
+      <td class="muted">${l.worst ? `${esc(l.worst.label)} <span class="bad num">+${l.worst.loss.toFixed(2)}s</span>` : (l.valid ? '<span class="faint">no big losses</span>' : "")}</td>
+      <td>${l.valid ? (isBest ? '<span class="badge pb">Personal best</span>' : '<span class="badge green">Counted</span>') : `<span class="badge red" title="${esc(l.why || "")}">Didn't count</span> <span class="faint" style="font-size:12px">${esc((l.why || "").slice(0, 60))}</span>`}</td></tr>`;
+  }).join("") || `<tr><td colspan="5"><div class="empty">Your laps appear here as you drive</div></td></tr>`;
+}
+
+async function loadRecords() {
+  const r = await api("records");
+  const tracks = new Set(r.records.map(x => x.track)).size, cars = new Set(r.records.map(x => x.car)).size, laps = r.records.reduce((a, x) => a + x.laps, 0);
+  $("#rec").innerHTML = (r.records.length ? `<div class="recsum" style="grid-column:1/-1"><div><b class="num">${tracks}</b><span>track${tracks === 1 ? "" : "s"}</span></div><div><b class="num">${cars}</b><span>car${cars === 1 ? "" : "s"}</span></div><div><b class="num">${laps}</b><span>clean laps</span></div><div><b class="num">${r.records.length}</b><span>personal bests</span></div></div>` : "") + r.records.map(x => `<div class="rec" data-s="${esc(x.session || "")}">${carImg(x.livery_id)}
+      <div class="tr">${esc(x.track)}</div><div class="ly">${esc(x.layout)} \u00b7 ${esc(x.car || "")}</div>
+      <div class="bt"><span class="v num">${fmt(x.lap_time)}</span><span class="badge pb">Personal best</span></div>
+      <div class="ft"><span>${esc((x.date || "").slice(0, 10))}</span><span>\u2022</span><span>${x.laps} clean laps</span><span>\u2022</span><span>${x.corners} corners mapped</span></div></div>`).join("")
+    || `<div class="empty" style="grid-column:1/-1"><b>No records yet</b>Your best lap on every track and car shows up here.</div>`;
+  $$(".rec").forEach(el => el.onclick = () => { if (!el.dataset.s) return; S.sid = el.dataset.s; S.followLive = false; S.session = null; loadSession().then(() => show("dash")); });
 }
 
 /* ------------------------------------------------------------------ compare */
@@ -420,7 +508,8 @@ function cmpChart(el, r) {
   const raw = []; for (let i = 0; i < n; i++) raw.push(B.t[i] - A.t[i]);
   const delta = raw.map((_, i) => { let s = 0, k = 0; for (let j = Math.max(0, i - 6); j <= Math.min(n - 1, i + 6); j++) { s += raw[j]; k++; } return s / k; });
   delta[n - 1] = raw[n - 1];
-  const Lm = 60, Rm = w - 14, X = i => Lm + (Rm - Lm) * i / Math.max(1, n - 1);
+  const hasMap = (A.x && A.x.length) || (B.x && B.x.length);
+  const Lm = 60, Rm = w - (hasMap ? 220 : 14), X = i => Lm + (Rm - Lm) * i / Math.max(1, n - 1);
   const panels = [["Gap  ·  above = B slower", .25], ["Speed  km/h", .35], ["Throttle", .2], ["Brake", .2]];
   let top = 6; const avail = h - 34, boxes = panels.map(([t, f]) => { const ph = avail * f; const b = [top, top + ph - 14, t]; top += ph; return b; });
   // corner markers
@@ -461,6 +550,7 @@ function cmpChart(el, r) {
   panel(boxes[1], [A.v, B.v], vmin - 5, vmax + 5, [css("--lap-a"), css("--lap-b")]);
   panel(boxes[2], [A.thr, B.thr], 0, 1.05, [css("--lap-a"), css("--lap-b")], { tick: v => Math.round(v * 100) + "%" });
   panel(boxes[3], [A.brk, B.brk], 0, 1.05, [css("--lap-a"), css("--lap-b")], { tick: v => Math.round(v * 100) + "%" });
+  const mm = miniTrack(el, A.x && A.x.length ? A : (B.x && B.x.length ? B : null));
   const snap = ctx.getImageData(0, 0, c.width, c.height);
   c.onmousemove = e => {
     const rr = c.getBoundingClientRect(), mx = e.clientX - rr.left;
@@ -469,12 +559,34 @@ function cmpChart(el, r) {
     ctx.putImageData(snap, 0, 0);
     ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.restore();
     ctx.strokeStyle = "rgba(232,237,243,.5)"; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(X(i), 4); ctx.lineTo(X(i), h - 26); ctx.stroke();
+    if (mm) mm(i);
     tip.style.display = "block"; tip.style.left = Math.min(Math.max(X(i), 120), w - 120) + "px"; tip.style.top = "70px";
     tip.innerHTML = `<span class="faint">${Math.round(i * bin)} m</span> &nbsp; gap <b class="num ${delta[i] > 0 ? "bad" : "good"}">${sign(delta[i], 2)}s</b><br>
       <span class="chip-a"></span> ${Math.round(A.v[i])} km/h · thr ${Math.round(A.thr[i] * 100)}% · brk ${Math.round(A.brk[i] * 100)}%<br>
       <span class="chip-b"></span> ${Math.round(B.v[i])} km/h · thr ${Math.round(B.thr[i] * 100)}% · brk ${Math.round(B.brk[i] * 100)}%`;
   };
-  c.onmouseleave = () => { ctx.putImageData(snap, 0, 0); tip.style.display = "none"; };
+  c.onmouseleave = () => { ctx.putImageData(snap, 0, 0); tip.style.display = "none"; if (mm) mm(null); };
+}
+function miniTrack(el, g) {
+  let mc = $("canvas.mini", el);
+  if (!g) { if (mc) mc.remove(); return null; }
+  if (!mc) { mc = document.createElement("canvas"); mc.className = "mini"; el.appendChild(mc); }
+  const dpr = window.devicePixelRatio || 1, W = 190, H = 140;
+  mc.width = W * dpr; mc.height = H * dpr;
+  const ctx = mc.getContext("2d"); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const xs = g.x, zs = g.z;
+  let minx = 1e9, maxx = -1e9, minz = 1e9, maxz = -1e9;
+  for (let i = 0; i < xs.length; i++) { minx = Math.min(minx, xs[i]); maxx = Math.max(maxx, xs[i]); minz = Math.min(minz, zs[i]); maxz = Math.max(maxz, zs[i]); }
+  const sc = Math.min((W - 24) / (maxx - minx || 1), (H - 24) / (maxz - minz || 1));
+  const ox = (W - (maxx - minx) * sc) / 2, oy = (H - (maxz - minz) * sc) / 2;
+  const P = i => [ox + (xs[i] - minx) * sc, oy + (maxz - zs[i]) * sc];
+  const base = () => { ctx.clearRect(0, 0, W, H); ctx.fillStyle = "rgba(7,9,12,.85)"; roundRect(ctx, 0, 0, W, H, 10); ctx.fill();
+    ctx.strokeStyle = "#3a4452"; ctx.lineWidth = 3; ctx.lineJoin = "round"; ctx.beginPath();
+    for (let i = 0; i < xs.length; i += 2) { const p = P(i); i ? ctx.lineTo(...p) : ctx.moveTo(...p); } ctx.closePath(); ctx.stroke();
+    const s0 = P(0); ctx.fillStyle = "#fff"; ctx.fillRect(s0[0] - 1.5, s0[1] - 4, 3, 8); };
+  base();
+  return i => { base(); if (i == null) return; const p = P(Math.min(xs.length - 1, i));
+    ctx.fillStyle = css("--accent"); ctx.shadowColor = css("--accent"); ctx.shadowBlur = 10; ctx.beginPath(); ctx.arc(p[0], p[1], 5, 0, 7); ctx.fill(); ctx.shadowBlur = 0; };
 }
 $("#b-toreplay").onclick = () => show("replay");
 $("#b-share").onclick = async () => {
@@ -612,10 +724,29 @@ function renderBoard() {
   $("#lb-me").innerHTML = `<h3>You</h3>` + (me ? `<div class="row"><b style="font-size:15px">${esc(me)}</b><span class="sp"></span>${r.joined ? '<span class="badge green">On the leaderboard</span>' : '<span class="badge">Not sharing</span>'}</div>`
     : `<div class="muted">Drive once in RaceRoom so I know your name.</div>`) +
     `<div class="muted mt-s" style="font-size:12px">${esc(r.status || "")}</div>` +
-    (r.joined ? "" : `<button class="btn primary mt" id="lb-join" style="width:100%">Join with my RaceRoom name</button>`);
+    (r.joined ? "" : `<button class="btn primary mt" id="lb-join" style="width:100%">Join with my RaceRoom name</button>`) + boardTarget(rows, me);
   const j = $("#lb-join"); if (j) j.onclick = () => toggleCloud(true);
+  $$("[data-tgt]").forEach(b => b.onclick = () => fetchLap(b.dataset.tgt, b.dataset.pg));
   $("#fr-list").innerHTML = (r.friends || []).map(f => `<span class="badge pb" style="padding:4px 6px 4px 10px">${esc(f)} <a data-rm="${esc(f)}" style="cursor:pointer;opacity:.7;padding:0 4px">✕</a></span>`).join("") || `<span class="faint">No friends added yet.</span>`;
   $$("[data-rm]").forEach(a => a.onclick = async () => { await api("settings", { key: "friend_remove", value: a.dataset.rm }); loadBoard(true); });
+}
+// "Your next target": the driver right above you, the gap, and one click to see where he's faster
+function boardTarget(rows, me) {
+  const i = rows.findIndex(x => x.driver === me);
+  if (i < 0 || rows.length < 2) return "";
+  const mine = rows[i], n = rows.length;
+  const pct = n > 1 ? 100 * (n - 1 - i) / (n - 1) : 100;
+  const ladder = `<div class="tg-ladder"><span style="width:${pct}%"></span><i style="left:${pct}%"></i></div><div class="row faint" style="font-size:11px;margin-top:4px"><span>P${n}</span><span class="sp"></span><span>P1</span></div>`;
+  if (i === 0) {
+    const nx = rows[1];
+    return `<div class="tg"><div class="k">You're P1</div><div class="tg-gap good num">-${(nx.lap_time - mine.lap_time).toFixed(3)}s</div>
+      <div class="muted" style="font-size:12.5px">ahead of <b>${esc(nx.driver)}</b>. Keep an eye on him.</div>${ladder}
+      <div class="row mt-s" style="gap:6px"><button class="btn sm" data-tgt="${nx.id}" data-pg="cmp">Compare with ${esc(nx.driver.split(" ")[0])}</button></div></div>`;
+  }
+  const t = rows[i - 1], gap = mine.lap_time - t.lap_time;
+  return `<div class="tg"><div class="k">Your next target · P${i}</div><div class="row" style="align-items:baseline;gap:10px"><b style="font-size:16px">${esc(t.driver)}</b><span class="sp"></span><span class="tg-gap bad num">+${gap.toFixed(3)}s</span></div>
+    <div class="muted" style="font-size:12.5px">That's ${(100 * gap / t.lap_time).toFixed(1)}% - about ${(gap / Math.max(1, (S.session && S.session.corners || []).length || 10)).toFixed(2)}s per corner.</div>${ladder}
+    <div class="row mt-s" style="gap:6px"><button class="btn primary sm" data-tgt="${t.id}" data-pg="cmp">Where is he faster?</button><button class="btn sm" data-tgt="${t.id}" data-pg="replay">Watch his lap</button></div></div>`;
 }
 async function fetchLap(id, page) {
   toast("Downloading the lap...", "", "Leaderboard");
@@ -645,16 +776,51 @@ async function loadCorners(force) {
   const r = await api("corners?id=" + encodeURIComponent(S.sid));
   S.corners = r;
   const live = r.profile === r.live_profile;
-  $("#cn-rows").innerHTML = r.corners.map(c => `<tr><td class="pos" style="color:${c.flat ? "var(--green)" : "var(--accent)"}">${c.id}</td>
+  $("#cn-rows").innerHTML = r.corners.map(c => `<tr data-cid="${c.id}"><td class="pos" style="color:${c.flat ? "var(--green)" : "var(--accent)"}">${c.id}</td>
     <td><input type="text" class="cname" data-id="${c.id}" value="${esc(c.name)}" placeholder="T${c.id}"></td>
-    <td class="muted num">${c.m} m · ${esc(c.dir)} ${c.angle != null ? c.angle + "°" : ""}</td>
-    <td>${c.flat ? '<span class="badge green">Flat out</span>' : '<span class="badge acc">Braking</span>'}</td>
+    <td class="muted num">${c.m} m · ${esc(c.dir)} ${c.angle != null ? c.angle + "°" : ""}<div style="margin-top:3px">${c.flat ? '<span class="badge green">Flat out</span>' : '<span class="badge acc">Braking</span>'}</div></td>
     <td class="r num">${c.min_speed != null ? c.min_speed + " km/h" : "--"}</td>
     <td class="r num ${c.loss > 0.1 ? "bad" : ""}">${c.loss != null ? "+" + Math.max(0, c.loss).toFixed(2) + "s" : "--"}</td>
     <td class="r num ${c.lost_laps ? "bad" : "faint"}">${c.lost_laps || "-"}</td>
     <td class="r">${live ? `<button class="btn sm ${r.focus === c.id ? "focus-on" : ""}" data-focus="${c.id}">${r.focus === c.id ? "● Practising" : "Practice"}</button>` : ""}</td></tr>`).join("");
   $("#cn-empty").innerHTML = r.corners.length ? "" : `<div class="empty"><b>No corners yet</b>Drive one clean lap here and the corners appear.</div>`;
   $$("[data-focus]").forEach(b => b.onclick = async () => { const id = +b.dataset.focus; await api("focus", { cid: r.focus === id ? null : id }); loadCorners(true); });
+  if (!S.session || S.session.id !== S.sid) { try { S.session = await api("session?id=" + encodeURIComponent(S.sid)); } catch (e) {} }
+  $("#cn-map").innerHTML = cornerMap(S.session || {}, r);
+  $(".cn-map").style.display = $("#cn-map").innerHTML ? "" : "none";
+  const hi = (id, on) => { $$(`#cn-map [data-c="${id}"]`).forEach(g => g.classList.toggle("hi", on)); $$(`#cn-rows tr[data-cid="${id}"]`).forEach(t => t.classList.toggle("hi", on)); };
+  $$("#cn-rows tr[data-cid]").forEach(tr => { tr.onmouseenter = () => hi(tr.dataset.cid, true); tr.onmouseleave = () => hi(tr.dataset.cid, false); });
+  $$("#cn-map [data-c]").forEach(g => {
+    g.onmouseenter = () => hi(g.dataset.c, true); g.onmouseleave = () => hi(g.dataset.c, false);
+    g.onclick = () => { const i = $(`.cname[data-id="${g.dataset.c}"]`); if (i) { i.scrollIntoView({ block: "center", behavior: "smooth" }); i.focus(); } };
+  });
+}
+function cornerMap(d, r) {
+  const m = d.map, step = d.map_step || 1;
+  if (!m || m.length < 10 || !r.corners.length) return "";
+  let minx = 1e9, maxx = -1e9, minz = 1e9, maxz = -1e9;
+  for (const [x, z] of m) { minx = Math.min(minx, x); maxx = Math.max(maxx, x); minz = Math.min(minz, z); maxz = Math.max(maxz, z); }
+  const W = 340, H = 300, pad = 26, sc = Math.min((W - 2 * pad) / (maxx - minx || 1), (H - 2 * pad) / (maxz - minz || 1));
+  const ox = (W - (maxx - minx) * sc) / 2, oy = (H - (maxz - minz) * sc) / 2;
+  const X = x => ox + (x - minx) * sc, Z = z => oy + (maxz - z) * sc;
+  const P = ([x, z]) => `${X(x).toFixed(1)} ${Z(z).toFixed(1)}`;
+  const geo = Object.fromEntries((d.corners || []).map(c => [c.id, c]));
+  let svg = `<path d="M${m.map(P).join(" L")} Z" fill="none" stroke="#2a3340" stroke-width="8" stroke-linejoin="round" stroke-linecap="round"/>`;
+  const [sx, sz] = m[0];
+  svg += `<rect x="${(X(sx) - 7).toFixed(1)}" y="${(Z(sz) - 2).toFixed(1)}" width="14" height="4" fill="#fff" opacity=".85"><title>Start / finish</title></rect>`;
+  for (const c of r.corners) {
+    const g = geo[c.id] || {}, col = c.flat ? "var(--green)" : "var(--accent)";
+    const ap = g.apex != null ? g.apex : c.m / 2, s0 = g.s0 != null ? g.s0 : ap - 20, s1 = g.s1 != null ? g.s1 : ap + 20;
+    const i0 = Math.max(0, Math.floor(s0 / step)), i1 = Math.min(m.length - 1, Math.ceil(s1 / step));
+    const seg = i1 > i0 ? `<path class="seg" d="M${m.slice(i0, i1 + 1).map(P).join(" L")}" fill="none" stroke="${col}" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>` : "";
+    const [ax, az] = m[Math.min(m.length - 1, Math.round(ap / step))];
+    // push the badge outwards from the track centre so it doesn't sit on the line
+    const cx = (minx + maxx) / 2, cz = (minz + maxz) / 2, dx = ax - cx, dz = az - cz, dl = Math.hypot(dx, dz) || 1;
+    const bx = X(ax) + dx / dl * 14, by = Z(az) - dz / dl * 14;
+    svg += `<g class="cm" data-c="${c.id}">${seg}<circle cx="${bx.toFixed(1)}" cy="${by.toFixed(1)}" r="10" fill="#0e1318" stroke="${col}" stroke-width="2"/>
+      <text x="${bx.toFixed(1)}" y="${(by + 3.6).toFixed(1)}" fill="#e8edf2" font-size="10.5" font-weight="700" text-anchor="middle" font-family="Barlow Semi Condensed, Segoe UI">${c.id}</text><title>${esc(c.label)}${c.loss != null ? " - avg loss +" + Math.max(0, c.loss).toFixed(2) + "s" : ""}</title></g>`;
+  }
+  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block">${svg}</svg>`;
 }
 $("#cn-save").onclick = async () => {
   if (!S.corners) return;
@@ -672,13 +838,23 @@ async function loadSetup() {
   S.setup = r;
   $("#su-title").textContent = r.title;
   const sg = r.suggestion;
-  $("#su-hero").innerHTML = `<div class="k">Engineer suggests</div>` + (r.pending ? `<div class="chg">Testing your last change</div><div class="why">Drive 3 clean laps and I'll tell you if it worked.</div>`
+  $("#su-hero").innerHTML = `<div class="k">Engineer suggests</div>` + (r.pending ? `<div class="chg">Testing your last change</div><div class="why">${esc(r.notes[0].note.split("  (engineer")[0])} - drive ${3 - (r.notes[0].laps_done || 0)} more clean laps and I'll tell you if it worked.</div><div class="tprog">${[0, 1, 2].map(i => `<span class="${i < (r.notes[0].laps_done || 0) ? "on" : ""}"></span>`).join("")}</div>`
     : sg ? `<div class="chg">${esc(sg.change)}</div><div class="why">Why: ${esc(sg.issue.toLowerCase())}${sg.again ? " - it helped before" : ""}</div>
       <div class="row mt"><button class="btn primary" data-su="accept">I made this change</button><button class="btn" data-su="skip">Suggest something else</button><span class="sp"></span><button class="btn ghost" data-su="lock">My car doesn't have this setting</button></div>`
     : `<div class="chg">No change needed right now</div><div class="why">Or drive a few clean laps so I can judge the car.</div>`) +
     (r.locks.length ? `<div class="faint mt-s" style="font-size:12px">Not adjustable on this car: ${esc(r.locks.join(", "))} · <a style="cursor:pointer;color:var(--muted)" data-su="clear_locks">reset</a></div>` : "");
   $$("[data-su]").forEach(b => b.onclick = async () => { await api("setup", { profile: r.profile, action: b.dataset.su }); loadSetup(); });
-  $("#su-notes").innerHTML = r.notes.length ? r.notes.map(n => `<div class="nt"><div class="d">${esc(n.date)}</div><div><b>${esc(n.note)}</b>${n.result ? `<div class="mt-s ${/better|faster|helped|quicker/i.test(n.result) ? "good" : /worse|slower/i.test(n.result) ? "bad" : "muted"}">${esc(n.result)}</div>` : `<div class="mt-s faint">Testing - drive 3 clean laps</div>`}</div></div>`).join("")
+  const verdict = n => {
+    if (n.result == null) return ["acc", `Testing ${n.laps_done || 0}/3`];
+    if (n.untested) return ["", "Not tested"];
+    if (n.delta != null) return n.delta < -0.1 ? ["green", "Helped"] : n.delta > 0.1 ? ["red", "Slower"] : ["", "No difference"];
+    return /worked|gone|helped/i.test(n.result) ? ["green", "Helped"] : /cost|worse|slower/i.test(n.result) ? ["red", "Slower"] : ["", "Tested"];
+  };
+  $("#su-notes").innerHTML = r.notes.length ? r.notes.map(n => { const [c, v] = verdict(n);
+      const m = n.note.match(/^(.*?)\s*\(engineer's idea for: ([^)]*)\)\s*$/), main = m ? m[1] : n.note;
+      return `<div class="nt"><div class="d">${esc(n.date)}</div><div style="min-width:0"><div class="row" style="gap:10px;align-items:baseline"><b style="flex:1;min-width:0">${esc(main)}${m ? ` <span class="faint" style="font-weight:400">- for ${esc(m[2])}</span>` : ""}</b>
+        ${n.delta != null ? `<span class="num ${n.delta < -0.1 ? "good" : n.delta > 0.1 ? "bad" : "muted"}" style="font-size:13px">${sign(n.delta, 2)}s</span>` : ""}<span class="badge ${c}">${v}</span></div>
+        ${n.result == null ? `<div class="mt-s faint">Drive ${3 - (n.laps_done || 0)} more clean lap${3 - (n.laps_done || 0) === 1 ? "" : "s"} and I'll tell you if it worked.</div>` : n.untested ? "" : `<div class="mt-s muted" style="font-size:13px">${esc(n.result)}</div>`}</div></div>`; }).join("")
     : `<div class="faint">No setup changes saved for this track and car yet.</div>`;
   $("#su-ana").innerHTML = (r.setup || []).length ? r.setup.map(([sev, issue, fix], i) => `<div class="it ${sev > 0 ? "set" : ""}"><span class="n">${i + 1}</span><p>${esc(issue)}<small>${esc(fix)}</small></p></div>`).join("")
     : `<div class="empty">Drive a few laps - I'll tell you what the car is doing.</div>`;
@@ -756,8 +932,14 @@ async function set(k, v) { const r = await api("settings", { key: k, value: v })
 /* ------------------------------------------------------------------ boot */
 window.addEventListener("pagehide", () => { try { navigator.sendBeacon("/api/bye?t=" + window.TOKEN); } catch (e) {} });
 window.addEventListener("resize", () => { clearTimeout(window._rz); window._rz = setTimeout(() => { if (S.page === "dash") renderDash(); else if (S.page === "cmp") cmpChart($("#ch-cmp"), S.cmp); else if (S.page === "replay") drawRP(); }, 120); });
+// number keys jump between pages (not while typing), nav works with Tab + Enter
+const NAVKEYS = ["dash", "cmp", "replay", "records", "board", "corners", "setup", "settings"];
+$$("#nav a[data-p]").forEach(a => { a.tabIndex = 0; const k = NAVKEYS.indexOf(a.dataset.p); if (k >= 0) a.title = `${a.textContent.trim()}  (${k + 1})`;
+  a.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); a.click(); } }); });
 document.addEventListener("keydown", e => {
   const tag = document.activeElement.tagName;
+  const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || document.activeElement.isContentEditable;
+  if (!typing && !e.ctrlKey && !e.altKey && !e.metaKey && /^[1-8]$/.test(e.key)) { const a = $(`#nav a[data-p="${NAVKEYS[+e.key - 1]}"]`); if (a) a.click(); return; }
   if (S.page === "replay" && e.code === "Space" && tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") {
     e.preventDefault(); if (tag === "BUTTON") document.activeElement.blur(); setPlay(!RP.play);
   }
@@ -766,7 +948,9 @@ document.addEventListener("keydown", e => {
   let p = "dash"; try { p = localStorage.getItem("re_page") || "dash"; } catch (e) {}
   if (!TITLES[p]) p = "dash";
   await pollState(); await pollSessions(); show(p);
-  setInterval(pollState, 1000);
+  // poll faster while driving with the dashboard open, so the live car glides round the map
+  (function tick() { pollState().finally(() => setTimeout(tick, S.page === "dash" && S.st && S.st.live.status === "driving" ? 300 : 1000)); })();
   setInterval(pollSessions, 3000);
   setInterval(() => { if (S.page === "board" && S.board) loadBoard(true); }, 60000);
+  setInterval(() => { if (S.page === "setup" && S.setup && S.setup.pending) loadSetup(); }, 4000);
 })();
