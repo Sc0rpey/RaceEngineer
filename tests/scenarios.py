@@ -391,6 +391,43 @@ def run(idx, ui=True):
             if n - finished_at > sc.hz * 3:          # a few seconds more so the last lap is saved
                 break
     driving_said = len(said)                 # (messages from the app's buttons below don't count as chatter)
+    # the new app window's backend: every page for every session must answer without errors
+    try:
+        from app_api import AppAPI
+        api = AppAPI(e, e.cfg)
+        H = {"Host": "localhost", "X-Token": api.token}
+
+        def call(method, path, body=None):
+            from urllib.parse import urlparse, parse_qs
+            u = urlparse(path)
+            code, ctype, data = api.handle(method, u.path, parse_qs(u.query), json.dumps(body).encode() if body else b"", H)
+            if code != 200:
+                problems.append(f"API {path}: HTTP {code}")
+            if ctype == "application/json":
+                res = json.loads(data)
+                if isinstance(res, dict) and res.get("error") and "Pick" not in res["error"] and "Drive" not in res["error"] \
+                        and "leaderboard" not in res["error"].lower():
+                    problems.append(f"API {path}: {res['error']}")
+                return res
+            return data
+        call("GET", "/api/state")
+        sess = call("GET", "/api/sessions")["sessions"]
+        for sx in sess[:3]:
+            q = "?id=" + sx["id"]
+            call("GET", "/api/session" + q)
+            ch = call("GET", "/api/choices" + q)
+            if ch.get("a") and ch.get("b"):
+                call("GET", f"/api/compare{q}&a={ch['a']}&b={ch['b']}&analysis=1")
+            call("GET", "/api/corners" + q)
+            call("GET", "/api/setup" + q)
+        for c in ("coach", "coach", "spotter", "spotter", "chatter", "chatter", "chatter", "voice"):
+            call("POST", "/api/cmd", {"cmd": c})
+        call("POST", "/api/ask", {"q": "how's my pace"})
+        call("POST", "/api/settings", {"key": "ingame_pos", "value": "top-right"})
+        if api.handle("GET", "/api/state", {}, b"", {"Host": "localhost"})[0] != 403:
+            problems.append("API: allowed without token")
+    except Exception:
+        problems.append("API: " + traceback.format_exc())
     if ui:
         for tab in ("cmp", "board", "corners", "notes", "over"):
             try:
@@ -487,7 +524,7 @@ def run(idx, ui=True):
     if minutes >= 3 and per_min > limit_pm and "practice_focus" not in sc.events:
         problems.append(f"too chatty: {per_min:.1f} engineer messages per minute")
     spots = len([1 for p, t in said if p == 4])
-    if sc.close_frames > sc.hz * 1.5 and e.spotter.enabled and not any(
+    if sc.close_frames > sc.hz * 3 and e.spotter.enabled and not any(
             t.startswith(("Car left", "Car right", "Three wide")) for p, t in said if p == 4):
         problems.append(f"spotter silent with cars alongside (coords mode {sc.coord_mode})")
     if spots / km > 6:

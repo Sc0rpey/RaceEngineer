@@ -13,7 +13,7 @@ Download: https://github.com/Sc0rpey/RaceEngineer/archive/refs/heads/main.zip
    now on. Everything else lives in the "app" folder (no need to open it).
    Windows may show "Windows protected your PC" the first time, because
    the starter isn't signed by a big company: click "More info" > "Run anyway".
-3. Fullscreen RaceRoom: in the app click "Copy Steam launch option", then
+3. Fullscreen RaceRoom: in the app, Settings > Streaming > copy the Steam launch option, then
    in Steam: right-click RaceRoom > Properties > Launch options > paste.
    Start the Race Engineer first, then RaceRoom. Done.
 
@@ -21,15 +21,15 @@ The app opens on your second screen, the radio talks in your headset.
 If something doesn't start, the details are in app\data\log.txt.
 
 VOLUME
-In the app (left side): separate sliders for the engineer and the spotter,
+In the app (Settings): separate sliders for the engineer and the spotter,
 0-150%. While driving: numpad + and - change the engineer's volume.
 
 UPDATES
 Every time you open Race Engineer it checks for a newer version and installs
 it automatically (a few seconds). The app also checks by itself and shows the
-result under the version number (top left) - click it to check again. Your laps, sessions, settings, recorded
+result at the bottom left ("Check for updates" - click it to check again). Your laps, sessions, settings, recorded
 voice and downloaded voices are kept. No internet? It just starts as usual.
-Version number: top left in the app. Switch off: "auto_update": false in
+Version number: bottom left in the app. Switch off: "auto_update": false in
 app\update.json.
 
 VOICES (built into the app - nothing to set up in Windows)
@@ -39,7 +39,7 @@ VOICES (built into the app - nothing to set up in Windows)
   Sophie   - female (British)
   Mia      - female (American), team-radio sound
   ARIA     - AI voice
-  My Voice - tuned to YOUR voice: click "Record my voice" in the app and
+  My Voice - tuned to YOUR voice: click Settings > "Record my voice" in the app and
              read the text it shows (30 seconds). It matches your pitch
              and tone and how fast you talk - it's not a perfect clone of
              your voice.
@@ -66,8 +66,8 @@ HOTKEYS (work while you're in the game)
   Insert = TALK TO YOUR ENGINEER (push, then ask your question)
 
 ASK YOUR ENGINEER (voice questions)
-  Push Insert (or your own wheel button: app > "Ask your engineer" >
-  "use a wheel button", then press the button), wait for the beep, and ask:
+  Push Insert (or your own wheel button: app > Settings > On the radio >
+  "Use a wheel button", then press the button), wait for the beep, and ask:
     "How's my pace?"   "How can I catch the car in front?"
     "How's the car behind?"   "What's the gap?"   "Weather forecast?"
     "How much fuel?"   "How are my tyres?"   "How many laps to go?"
@@ -78,14 +78,14 @@ ASK YOUR ENGINEER (voice questions)
   work on, and where to pass.
   The first time downloads offline speech recognition (about 55 MB, from
   the Vosk project). Everything runs on your PC - English questions only.
-  You can also type a question in the "Ask your engineer" box in the app.
+  You can also type a question in the "Ask your engineer" box at the top of the app.
   F3  = spotter on / off
   F4  = practice mode: next corner (Off > Turn 1 > Turn 2 ... > Off)
   F11 = mute / unmute
 Wheel buttons: run app\"Find wheel buttons.bat", press a button, then put the
 numbers in app\config.json, e.g.  "status": [0, 5]
 
-RADIO LEVEL (F2 or the Radio button in the app)
+RADIO LEVEL (F2 or Settings > On the radio in the app)
   Full       - everything: tips, lap times, gaps, fuel info, praise
   Normal     - no small talk, and no driving tips while you're within a
                second of another car (default)
@@ -113,31 +113,41 @@ page on your own PC:  http://localhost:8070/?clear=1
      -webdev -webHudUrl=http://localhost:8070/?clear=1&ingame=1
   Start the Race Engineer first, then the game. The overlay appears
   bottom-left INSIDE the game - it can't be dragged or closed like a window.
-  Control it from the app's left side: "In-game overlay" on/off (or PgUp),
+  Control it in the app under Settings > Overlay: "In-game overlay" on/off (or PgUp),
   position (6 spots) and size. If you use this, switch the floating overlay
-  off in the app so you don't see it twice. Note: as far as I can tell this replaces RaceRoom's own
+  off in Settings so you don't see it twice. Note: as far as I can tell this replaces RaceRoom's own
   HUD while it's set - remove the launch option to get the normal HUD back.
 
 The radio (voice + spotter) works in every mode anyway.
 
 THE APP (second screen)
-- Live status, buttons for overlay / voice / coaching.
-- Every session in a list. Click one to see: lap-by-lap graph (purple =
-  best lap, dashed = your best before that session), your progress on
-  that track + car across sessions, time lost per corner, race rating,
-  tips, setup ideas and the engineer's summary. Updates live while you drive.
-- COMPARE LAPS tab: pick any two laps (or your all-time best) and see the
+Opens in its own window (it uses Microsoft Edge, which is on every Windows
+PC, or Chrome - no browser tabs, no internet needed). Closing that window
+closes Race Engineer. Prefer the old window? Set "app_style": "classic" in
+app\config.json.
+- Left: the pages, and your live status (track, car, lap, fuel, tyres).
+- Top: the session you're looking at (click it to pick another one) and
+  "Ask your engineer" - type a question, he answers on the radio.
+- DASHBOARD: live strip while you drive (lap, last lap, delta, fuel,
+  tyres, last radio call), best / average lap, consistency, lap-by-lap
+  graph (hover a dot for details; purple = best, hollow = didn't count),
+  your progress on this track + car, time lost per corner, race rating,
+  tips and setup ideas. Updates live while you drive.
+- SETTINGS: voice, record your voice, volume, radio level, coaching,
+  spotter, your radio button, overlay, in-game overlay position / size,
+  OBS link + Steam launch option (copy buttons), leaderboard, shortcuts.
+- COMPARE LAPS: pick any two laps (or your all-time best) and see the
   time gap along the whole lap, speed, throttle and brake on top of each
   other, with the corners marked - and where you gain or lose time.
-- LEADERBOARD tab: everyone's best lap per track, layout and car.
+- LEADERBOARD: everyone's best lap per track, layout and car.
   "Join with my RaceRoom name" puts you on it (off by default; it asks
   first). Add friends by their RaceRoom name and switch to "friends only"
   to see just you and them (you = arrow, friends = star). Your best laps upload automatically, including
-  each new personal best. Pick a driver > "Compare with my best" to see their
-  telemetry against yours. Switching it off removes your laps again.
+  each new personal best. "Compare" or "Replay" next to a driver puts
+  their lap against your best. Switching it off removes your laps again.
   Your name is protected: only your PC can post laps under it.
-- GHOST REPLAY: Leaderboard > pick a driver > "Ghost replay" (or Compare
-  laps > "Ghost replay"). Like a replay in the game, seen from above:
+- GHOST REPLAY: Leaderboard > "Replay" next to a driver (or the Ghost
+  replay page for any two laps). Like a replay in the game, seen from above:
   both cars drive their real racing lines (green = you / lap A, yellow =
   them / lap B), circles = where each one starts braking, brake lights,
   throttle/brake bars, live gap and a mini map. Camera: TV (turns with the
@@ -149,20 +159,20 @@ THE APP (second screen)
   per corner WHY ("Max brakes 12 m later and carries 6 km/h more at the
   apex") and what to try. Click a corner to jump the replay there.
   "Engineer debrief" = the engineer talks you through it on the radio.
-- RACE A GHOST WHILE DRIVING: "Race lap B while driving" - a purple dot
+- RACE A GHOST WHILE DRIVING: Compare laps > "Race lap B" - a purple dot
   on the overlay map is their car, "VS name +0.42" is your gap to them,
   and after every lap the engineer tells you where you lost time to them
   and what to do. Click the button again to stop.
-- CORNERS tab: every corner the engineer found, braking AND flat-out ones
+- CORNERS: every corner the engineer found, braking AND flat-out ones
   (green), in driving order. Type the real corner number (e.g. 5) or a
   name (e.g. Bus Stop) once per track - the radio, overlay and graphs then
-  use your names.
-- COMPARE WITH A FRIEND: Compare laps > "Share my best lap" saves a small
-  .relap file - send it to your friend (Discord etc.). They click
-  "Import friend's lap" and can put your lap against theirs (and you theirs).
-- SETUP NOTES tab: "Your engineer suggests" shows ONE concrete setup change
+  use your names. "Practice" = the engineer only coaches that corner.
+- COMPARE WITH A FRIEND: Compare laps > share button (arrow up) saves a
+  small .relap file - send it to your friend (Discord etc.). They use the
+  import button (arrow down) and can put your lap against theirs.
+- SETUP: "Your engineer suggests" shows ONE concrete setup change
   to try (e.g. "Add one click of rear wing - why: exit oversteer"). Make it
-  in the garage, click "I've made this change", drive 3 clean laps and the
+  in the garage, click "I made this change", drive 3 clean laps and the
   engineer says if it worked. If not, it suggests the next idea. You also
   hear the idea on the radio when you go to the garage, and with F10.
   You can still write your own change and press Save.
@@ -175,7 +185,7 @@ THE APP (second screen)
   per track + car with the verdict, so you build your own setup history.
 
 PRACTICE MODE
-Pick a corner in the app (or F4). The engineer then only talks about that
+Click "Practice" next to a corner on the app's Corners page (or F4). The engineer then only talks about that
 corner: your time through it every lap, your best, minimum speed and one tip.
 
 TYRE CALL (races)

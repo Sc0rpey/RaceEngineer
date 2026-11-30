@@ -35,8 +35,9 @@ class Overlay:
     W, TRACE_W, H = 680, 460, 200
     WINDOW_S = 8.0
 
-    def __init__(self, engineer, cfg, on_close, master=None):
+    def __init__(self, engineer, cfg, on_close, master=None, hide_on_close=False):
         self.e = engineer
+        self.hide_on_close = hide_on_close      # the app window is elsewhere: X only hides the overlay
         self.cfg = cfg
         self.on_close = on_close
         self.view = "trace"
@@ -181,9 +182,13 @@ class Overlay:
         self.cfg["overlay_pos"] = [x, y]
 
     def _close(self):
-        if self.master is not None:      # the app keeps running, just hide the overlay
-            self.toggle_visible()
+        if self.master is not None or self.hide_on_close:   # the app keeps running, just hide the overlay
+            if self.visible:
+                self.toggle_visible()
             return
+        self.quit()
+
+    def quit(self):
         self.on_close()
         self.root.destroy()
 

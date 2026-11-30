@@ -11,7 +11,7 @@ Use it as an OBS "Browser" source to show it on stream, or in RaceRoom itself
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 PAGE = r"""<!doctype html>
 <html><head><meta charset="utf-8"><title>Race Engineer overlay</title>
@@ -222,6 +222,7 @@ class WebOverlay:
         self.port = port
         self.log = log
         self.server = None
+        self.api = None              # the app window's backend (app_api.AppAPI), if used
 
     def _state(self):
         e = self.e
@@ -278,10 +279,34 @@ class WebOverlay:
                 self.end_headers()
                 self.wfile.write(data)
 
+            def _api(self, method):
+                u = urlparse(self.path)
+                n = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(min(n, 8_000_000)) if n else b""
+                code, ctype, data = outer.api.handle(method, u.path, parse_qs(u.query), body, self.headers)
+                self.send_response(code)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()                 # (no CORS header: only the app page itself may call this)
+                self.wfile.write(data)
+
+            def do_POST(self):
+                try:
+                    if outer.api and urlparse(self.path).path.startswith("/api/"):
+                        self._api("POST")
+                    else:
+                        self.send_response(404)
+                        self.end_headers()
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
             def do_GET(self):
                 path = urlparse(self.path).path
                 try:
-                    if path == "/state":
+                    if outer.api and (path.startswith("/api/") or path.startswith("/app")):
+                        self._api("GET")
+                    elif path == "/state":
                         self._send(json.dumps(outer._state()), "application/json")
                     elif path == "/ref":
                         self._send(json.dumps(outer._ref()), "application/json")

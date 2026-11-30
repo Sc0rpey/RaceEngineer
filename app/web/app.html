@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Race Engineer</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='10' fill='%23f5b301'/%3E%3Ccircle cx='18' cy='22' r='9.5' fill='none' stroke='%231b1400' stroke-width='3.2'/%3E%3Cpath d='M9 22h18M18 22v9' stroke='%231b1400' stroke-width='3.2'/%3E%3Cpath d='M27 7a9 9 0 0 1 6 6M26 11a4.5 4.5 0 0 1 3 3' fill='none' stroke='%231b1400' stroke-width='2.6' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/app/static/app.css?v=__VERSION__">
+<script>window.TOKEN = "__TOKEN__"; window.VERSION = "__VERSION__";</script>
+</head>
+<body>
+<nav class="side">
+  <div class="brand">
+    <svg viewBox="0 0 40 40" aria-hidden="true">
+      <rect width="40" height="40" rx="10" fill="#f5b301"/>
+      <circle cx="18" cy="22" r="9.5" fill="none" stroke="#1b1400" stroke-width="3.2"/>
+      <path d="M9 22h18M18 22v9" stroke="#1b1400" stroke-width="3.2"/>
+      <path d="M27 7a9 9 0 0 1 6 6M26 11a4.5 4.5 0 0 1 3 3" fill="none" stroke="#1b1400" stroke-width="2.6" stroke-linecap="round"/>
+    </svg>
+    <div><div class="name">Race Engineer</div><div class="sub">for RaceRoom</div></div>
+  </div>
+  <div class="navlist" id="nav">
+    <a data-p="dash"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>Dashboard</a>
+    <a data-p="cmp"><svg viewBox="0 0 24 24"><path d="M3 17l5-6 4 4 5-8 4 5"/><path d="M3 21h18"/></svg>Compare laps</a>
+    <a data-p="replay"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M10 8.5v7l6-3.5z"/></svg>Ghost replay</a>
+    <a data-p="board"><svg viewBox="0 0 24 24"><path d="M8 21V11M12 21V5M16 21v-7"/><path d="M4 21h16"/></svg>Leaderboard</a>
+    <a data-p="corners"><svg viewBox="0 0 24 24"><path d="M4 20c0-8 4-12 12-12h4"/><path d="M16 4l4 4-4 4"/></svg>Corners</a>
+    <a data-p="setup"><svg viewBox="0 0 24 24"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>Setup</a>
+    <div class="sep"></div>
+    <a data-p="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>Settings</a>
+  </div>
+  <div class="grow"></div>
+  <div class="livecard" id="livecard">
+    <div class="st"><span class="dot" id="livedot"></span><span id="livest">Waiting for RaceRoom</span></div>
+    <div class="trk" id="livetrk">Start RaceRoom and get in the car.</div>
+    <div class="car" id="livecar"></div>
+    <div class="mini" id="livemini" style="display:none">
+      <div><span>Lap</span><b id="lv-lap">-</b></div>
+      <div><span>Fuel</span><b id="lv-fuel">-</b></div>
+      <div><span>Tyres</span><b id="lv-tyre">-</b></div>
+    </div>
+  </div>
+  <div class="ver"><span id="ver">v__VERSION__</span><a id="upd" title="Check for updates">Check for updates</a></div>
+</nav>
+
+<main>
+  <header class="top">
+    <div class="ttl">
+      <h1 id="h-title">Dashboard</h1>
+      <button class="picker" id="picker" title="Choose a session">
+        <span class="txt" id="h-sub">No sessions yet - drive a few laps</span>
+        <svg class="chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+      </button>
+    </div>
+    <div class="grow"></div>
+    <form class="ask" id="ask" autocomplete="off">
+      <svg viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"/><path d="M19 11a7 7 0 0 1-14 0M12 18v3"/></svg>
+      <input id="askq" placeholder="Ask your engineer - &quot;how's my pace?&quot;" maxlength="200">
+      <span class="kbd" id="askkey" title="Push this key (or your wheel button) in the car and talk">Ins</span>
+      <button class="send" type="submit">Ask</button>
+    </form>
+  </header>
+  <div class="content" id="content">
+
+    <!-- FIRST START: nothing driven yet -->
+    <section class="page" id="p-welcome">
+      <div class="welcome">
+        <div class="k">Welcome</div>
+        <h2>Let's get you on track</h2>
+        <p class="muted">Your engineer learns from every lap you drive. As soon as you've done a few, this is where you'll find your lap times, the corners where you lose time, setup ideas, lap comparisons and ghost replays.</p>
+        <div class="steps">
+          <div><span class="n">1</span><b>Start RaceRoom</b><small>and get in the car - the status bottom left turns green.</small></div>
+          <div><span class="n">2</span><b>Drive a few laps</b><small>the engineer talks to you on the radio and maps the track.</small></div>
+          <div><span class="n">3</span><b>Ask him anything</b><small>push <span class="kbd">Ins</span> in the car, or type in the box at the top.</small></div>
+        </div>
+        <div class="row mt"><button class="btn primary" onclick="show('settings')">Pick your engineer's voice</button><button class="btn" onclick="show('settings')">Set up the stream overlay</button></div>
+      </div>
+    </section>
+
+    <!-- DASHBOARD -->
+    <section class="page" id="p-dash">
+      <div id="d-live"></div>
+      <div class="kpis" id="d-kpis"></div>
+      <div class="grid">
+        <div class="card c8"><h3>Lap times <span class="r">every dot is a lap &middot; hollow = didn't count</span></h3><div class="chart" id="ch-laps" style="height:250px"></div></div>
+        <div class="card c4"><h3>Your progress here <span class="r">best per session</span></h3><div class="chart" id="ch-prog" style="height:250px"></div><div id="prog-note" class="mt-s muted"></div></div>
+        <div class="card c5"><h3>Time lost per corner <span class="r">vs your best pass</span></h3><div id="d-corners" class="bars"></div></div>
+        <div class="card c3"><h3>Race rating</h3><div id="d-rating"></div></div>
+        <div class="card c4"><h3>Engineer's notes</h3><div id="d-notes" class="ins"></div></div>
+      </div>
+    </section>
+
+    <!-- COMPARE -->
+    <section class="page" id="p-cmp">
+      <div class="toolbar">
+        <label class="lapsel"><span class="chip-a"></span><span class="k">LAP A</span><select id="sel-a"></select></label>
+        <label class="lapsel"><span class="chip-b"></span><span class="k">LAP B</span><select id="sel-b"></select></label>
+        <div class="sp"></div>
+        <button class="btn" id="b-toreplay"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M10 8.5v7l6-3.5z"/></svg>Ghost replay</button>
+        <button class="btn" id="b-raceb" title="A ghost of lap B on your overlay while you drive">Race lap B</button>
+        <button class="btn icon" id="b-share" title="Share my best lap: save it as a file to send a friend"><svg viewBox="0 0 24 24"><path d="M12 3v12M7 8l5-5 5 5"/><path d="M5 15v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/></svg></button>
+        <button class="btn icon" id="b-import" title="Import a friend's lap file (.relap)"><svg viewBox="0 0 24 24"><path d="M12 15V3M7 10l5 5 5-5"/><path d="M5 15v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/></svg></button>
+        <input type="file" id="f-import" accept=".relap,.json" style="display:none">
+      </div>
+      <div class="summary-line" id="cmp-sum"></div>
+      <div class="card"><div class="chart" id="ch-cmp" style="height:560px"></div></div>
+    </section>
+
+    <!-- REPLAY -->
+    <section class="page" id="p-replay">
+      <div class="replay">
+        <div class="stage">
+          <canvas id="rp"></canvas>
+          <div class="hud"><span class="clock num" id="rp-clock">0:00.000</span><span class="gap num" id="rp-gap">-</span></div>
+          <div class="camctl">
+            <div class="seg" id="rp-cam"><button data-v="tv" class="on">TV cam</button><button data-v="heli">Helicopter</button><button data-v="map">Track map</button></div>
+            <div class="seg" id="rp-follow"><button data-v="A" class="on">Follow A</button><button data-v="B">Follow B</button></div>
+            <div class="seg"><button id="rp-zout" title="Zoom out">&minus;</button><button id="rp-zin" title="Zoom in">+</button></div>
+          </div>
+          <div class="transport">
+            <button class="btn go lg" id="rp-play"><svg viewBox="0 0 24 24" style="fill:currentColor;stroke:none"><path d="M7 4.5v15l12-7.5z"/></svg><span>Play replay</span></button>
+            <button class="btn" id="rp-restart" title="Back to the start"><svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button>
+            <input type="range" id="rp-scrub" min="0" max="100" step="0.05" value="0">
+            <div class="seg" id="rp-speed"><button data-v="0.5">0.5&times;</button><button data-v="1" class="on">1&times;</button><button data-v="2">2&times;</button><button data-v="4">4&times;</button></div>
+          </div>
+        </div>
+        <div class="card findings">
+          <h3>Where the time goes</h3>
+          <div class="row mt-s" style="margin-bottom:12px"><span class="chip-a"></span><b id="rp-na">A</b><span class="num muted" id="rp-ta"></span><span class="sp"></span><span class="chip-b"></span><b id="rp-nb">B</b><span class="num muted" id="rp-tb"></span></div>
+          <button class="btn primary" id="rp-debrief" style="width:100%;margin-bottom:12px"><svg viewBox="0 0 24 24"><path d="M3 11v2M7 7v10M11 4v16M15 8v8M19 10v4"/></svg>Engineer debrief on the radio</button>
+          <div id="rp-find"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- LEADERBOARD -->
+    <section class="page" id="p-board">
+      <div class="toolbar">
+        <div class="seg" id="lb-filter"><button data-v="all" class="on">Everyone</button><button data-v="friends">You + friends</button></div>
+        <span class="muted" id="lb-status"></span>
+        <div class="sp"></div>
+        <button class="btn ghost" id="lb-resend" title="Send all your best laps again">Re-send my laps</button>
+        <button class="btn" id="lb-refresh">Refresh</button>
+      </div>
+      <div class="grid">
+        <div class="card flush c8"><table class="t"><thead><tr><th>#</th><th>Driver</th><th>Car</th><th class="r">Lap time</th><th class="r">Gap</th><th></th></tr></thead><tbody id="lb-rows"></tbody></table><div id="lb-empty"></div></div>
+        <div class="c4" style="display:flex;flex-direction:column;gap:14px">
+          <div class="card" id="lb-me"></div>
+          <div class="card"><h3>Friends</h3><form class="row" id="fr-add"><input type="text" id="fr-name" placeholder="RaceRoom name, exactly as in game" style="flex:1"><button class="btn sm">Add</button></form><div id="fr-list" class="row wrap mt-s"></div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- CORNERS -->
+    <section class="page" id="p-corners">
+      <div class="toolbar"><span class="muted">The engineer numbers every bend in driving order. Give corners their real number or name (&ldquo;5&rdquo;, &ldquo;Bus Stop&rdquo;) - used on the radio, overlay and graphs. <b>Practice</b> = he only coaches that corner.</span><div class="sp"></div><button class="btn primary" id="cn-save">Save names</button></div>
+      <div class="card flush"><table class="t"><thead><tr><th>#</th><th>Name</th><th>Where</th><th>Type</th><th class="r">Your best apex speed</th><th class="r">Avg loss this session</th><th class="r">Laps lost here</th><th></th></tr></thead><tbody id="cn-rows"></tbody></table><div id="cn-empty"></div></div>
+    </section>
+
+    <!-- SETUP -->
+    <section class="page" id="p-setup">
+      <div class="grid">
+        <div class="c7" style="display:flex;flex-direction:column;gap:14px">
+          <div class="hero" id="su-hero"></div>
+          <div class="card"><h3>Your setup notes <span class="r" id="su-title"></span></h3>
+            <form id="su-form"><textarea id="su-text" rows="2" placeholder="Changed something yourself? e.g. &quot;Rear wing +1, front pressure -0.5&quot;"></textarea><div class="row mt-s"><span class="faint">The engineer checks over the next 3 clean laps whether it helped.</span><span class="sp"></span><button class="btn primary sm">Save change</button></div></form>
+            <div class="timeline mt" id="su-notes"></div>
+          </div>
+        </div>
+        <div class="card c5"><h3>What the car is doing <span class="r">this session</span></h3><div id="su-ana" class="ins"></div></div>
+      </div>
+    </section>
+
+    <!-- SETTINGS -->
+    <section class="page" id="p-settings">
+      <div class="settings" id="settings"></div>
+    </section>
+  </div>
+</main>
+
+<div class="pop" id="pop"></div>
+<div class="toasts" id="toasts"></div>
+<div class="modal-bg" id="modal"><div class="modal"><h2 id="m-t"></h2><p id="m-p"></p><div class="row"><span class="sp"></span><button class="btn ghost" id="m-no">Cancel</button><button class="btn primary" id="m-yes">OK</button></div></div></div>
+<script src="/app/static/replay.js?v=__VERSION__"></script>
+<script src="/app/static/app.js?v=__VERSION__"></script>
+</body>
+</html>

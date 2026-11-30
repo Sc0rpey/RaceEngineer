@@ -38,6 +38,7 @@ DEFAULT_CFG = {
     "same_advice_cooldown_s": 120,     # don't repeat the same tip for the same corner within this time
     "tyre_wear_pit_level": 0.40,      # tyre wear (1.0 = new) at which the engineer calls you in
     "app": True,                      # the app window for your second screen
+    "app_style": "modern",            # "modern" (own window, needs Edge or Chrome) or "classic"
     "app_geometry": "1280x820",
     "overlay": True,
     "web_overlay": True,              # overlay as a web page: OBS browser source / RaceRoom fullscreen
@@ -89,6 +90,59 @@ def _log_to_file():
             sys.stdout = sys.stderr = f
         except Exception:
             pass
+
+
+# ---------------------------------------------------------------------- app window
+def _browser():
+    """Microsoft Edge (on every Windows 10/11 PC) or Google Chrome - both can show a page as an app window."""
+    if sys.platform != "win32":
+        return None
+    cands = []
+    for base in (os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles"), os.environ.get("LOCALAPPDATA")):
+        if base:
+            cands += [os.path.join(base, "Microsoft", "Edge", "Application", "msedge.exe"),
+                      os.path.join(base, "Google", "Chrome", "Application", "chrome.exe")]
+    return next((c for c in cands if os.path.exists(c)), None)
+
+
+def open_app_window(url, here):
+    exe = _browser()
+    if not exe:
+        print("[app] no Edge / Chrome found - using the classic app window")
+        return None
+    profile = os.path.join(here, "data", "app_window")
+    first = not os.path.exists(os.path.join(profile, "Default"))
+    os.makedirs(profile, exist_ok=True)
+    import subprocess
+    args = [exe, f"--app={url}", f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check",
+            "--disable-sync", "--disable-features=Translate,msEdgeSidebarV2,msHubApps,msEdgeShopping"]
+    if first:
+        args.append("--window-size=1440,900")      # afterwards the window opens where you left it
+    try:
+        proc = subprocess.Popen(args, close_fds=True)
+    except OSError as ex:
+        print("[app] couldn't open the app window:", ex)
+        return None
+    print(f"[app] app window: {exe}")
+    return {"proc": proc, "t": time.time()}
+
+
+def watch_app_window(win, api, ov, shutdown):
+    """Closing the app window closes Race Engineer (like before) - once the window process is gone and
+    the page hasn't asked for anything for a few seconds."""
+    def check():
+        proc = win["proc"]
+        now = time.time()
+        gone = proc.poll() is not None
+        quiet = now - max(api.last_seen, win["t"] + 20) > 6
+        # the page says goodbye when its window closes; a reload asks again within a second or two
+        said_bye = api.bye_at > 0 and api.last_seen < api.bye_at and now - api.bye_at > 4
+        if said_bye or (gone and quiet):
+            print("[app] app window closed")
+            ov.quit()
+            return
+        ov.root.after(2000, check)
+    ov.root.after(4000, check)
 
 
 def main():
@@ -173,6 +227,9 @@ def main():
     if cfg.get("web_overlay", True):
         from web_overlay import WebOverlay
         w = WebOverlay(eng, int(cfg.get("web_overlay_port", 8070)))
+        from app_api import AppAPI
+        ov_holder = {}
+        w.api = AppAPI(eng, cfg, overlay_ref=lambda: ov_holder.get("ov"))
         if w.start():
             eng.web = w
 
@@ -224,10 +281,23 @@ def main():
     if not args.no_overlay:
         try:
             from overlay import Overlay
+            web = eng.web if cfg.get("app", True) and cfg.get("app_style", "modern") == "modern" else None
+            win = open_app_window(web.url().rstrip("/") + "/app", HERE) if web else None
+            if win is not None:
+                # the app opens in its own window (Edge / Chrome app mode); the overlay runs here
+                ov = Overlay(eng, cfg, shutdown, hide_on_close=True)
+                ov_holder["ov"] = ov
+                if not cfg.get("overlay", True):
+                    ov.toggle_visible()
+                    cfg["overlay"] = False
+                watch_app_window(win, web.api, ov, shutdown)
+                ov.run()
+                return
             if cfg.get("app", True):
                 from dashboard import Dashboard
                 app = Dashboard(eng, cfg, shutdown, args.data)
                 ov = Overlay(eng, cfg, shutdown, master=app.root)
+                ov_holder["ov"] = ov
                 app.attach_overlay(ov)
                 if not cfg.get("overlay", True):
                     ov.toggle_visible()
